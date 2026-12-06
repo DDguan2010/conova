@@ -7,11 +7,13 @@ export function useTileMotion(targets, scene) {
 
   useLayoutEffect(() => {
     const live = new Set()
+    const dragX = parseFloat(scene.current?.style.getPropertyValue('--drag-x')) || 0
+    const dragY = parseFloat(scene.current?.style.getPropertyValue('--drag-y')) || 0
     for (const target of targets) {
       live.add(target.key)
       let item = motion.current.get(target.key)
       if (!item) {
-        item = { x: target.x, y: target.y, scale: target.scale, vx: 0, vy: 0, vs: 0, target }
+        item = { x: target.x + dragX, y: target.y + dragY, scale: target.scale, vx: 0, vy: 0, vs: 0, target }
         motion.current.set(target.key, item)
         const node = nodes.current.get(target.key)
         if (node) node.style.transform = transform(item)
@@ -19,7 +21,7 @@ export function useTileMotion(targets, scene) {
       item.target = target
     }
     for (const key of motion.current.keys()) if (!live.has(key)) motion.current.delete(key)
-  }, [targets])
+  }, [targets, scene])
 
   useEffect(() => {
     let frame, previous = performance.now()

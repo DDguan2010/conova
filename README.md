@@ -7,7 +7,7 @@
 <p align="center">面向 Bilibili 内容的极简音乐播放器</p>
 
 <p align="center">
-  <a href="https://github.com/DDguan2010/conova/releases/tag/v0.1.0">最新版本</a>
+  <a href="https://github.com/DDguan2010/conova/releases/latest">最新版本</a>
   ·
   <a href="https://github.com/DDguan2010/conova/actions">构建状态</a>
 </p>
@@ -20,6 +20,7 @@ Conova 是一款基于 Node.js、React、Electron 和 Capacitor 构建的音乐�
 
 - **极简播放界面**：黑色背景、白色文字、方形封面和纯色平面视觉风格。
 - **直接操作**：点击封面播放或暂停，左右滑动切换音乐，上下滑动切换专辑。
+- **缩放选曲**：在电脑上向下滚动滚轮，或在手机上双指捏合，可按整列封面缩小视图。缩小后可以点选封面，也可以拖动多格，松手选中中央的歌曲。向上滚动或双指张开即可放大。
 - **封面内播放反馈**：进度条和波形图直接显示在当前封面内部，并使用封面颜色生成模糊视觉效果。
 - **连续动画**：专辑切换和设置界面使用可打断的弹簧动画，支持在动画过程中反向操作。
 - **播放模式**：支持顺序播放、随机播放和单曲循环。
@@ -30,11 +31,11 @@ Conova 是一款基于 Node.js、React、Electron 和 Capacitor 构建的音乐�
 
 ## 下载
 
-当前版本：**0.1.0**
+当前版本：**0.2.0**
 
-- [Android APK](https://github.com/DDguan2010/conova/releases/download/v0.1.0/Conova-0.1.0-android.apk)
-- [Windows x64 安装包](https://github.com/DDguan2010/conova/releases/download/v0.1.0/Conova-0.1.0-windows-x64-setup.exe)
-- [SHA256 校验文件](https://github.com/DDguan2010/conova/releases/download/v0.1.0/SHA256SUMS.txt)
+- [Android APK](https://github.com/DDguan2010/conova/releases/download/v0.2.0/Conova-0.2.0-android.apk)
+- [Windows x64 安装包](https://github.com/DDguan2010/conova/releases/download/v0.2.0/Conova-0.2.0-windows-x64-setup.exe)
+- [SHA256 校验文件](https://github.com/DDguan2010/conova/releases/download/v0.2.0/SHA256SUMS.txt)
 
 Android APK 的签名由仓库正式签名密钥生成。Windows 安装包当前未配置代码签名证书。
 

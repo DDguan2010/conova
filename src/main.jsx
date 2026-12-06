@@ -15,10 +15,9 @@ function App() {
   const [sourceLoading, setSourceLoading] = useState(false), [busy, setBusy] = useState(''), [message, setMessage] = useState('')
   const [qr, setQr] = useState(null), [qrStatus, setQrStatus] = useState('waiting')
   const [autoSync, setAutoSync] = useState(() => saved('conova.autosync', true)), [sceneSize, setSceneSize] = useState({ width: 1400, height: 590 })
-  const scene = useRef(null), gesture = useRef(null), holdTimer = useRef(null), suppressClick = useRef(false), rowPositions = useRef({}), history = useRef([]), syncLock = useRef(false), alive = useRef(true), state = useRef({})
+  const scene = useRef(null), rowPositions = useRef({}), history = useRef([]), syncLock = useRef(false), alive = useRef(true), state = useRef({})
   const collectionIndex = Math.max(0, library.findIndex((item) => item.id === selection.collectionId)), collection = library[collectionIndex]
   const trackIndex = Math.max(0, collection?.tracks.findIndex((item) => item.id === selection.trackId) ?? 0), track = collection?.tracks[trackIndex]
-  const scattered = view !== null || mode === 'single'
   const player = usePlayer({ onEnd: () => state.current.advance(1, { ended: true, autoplay: true }), onError: (error) => { setMessage(error); setView('error') } })
   state.current = { library, selection, collection, collectionIndex, trackIndex, track, player, view, mode, demo }
 
@@ -36,7 +35,7 @@ function App() {
     } catch (error) { if (alive.current) { setMessage(error.message); setView('welcome') } }
     finally { if (alive.current) setReady(true) }
   }, [])
-  useEffect(() => { alive.current = true; bootstrap(); return () => { alive.current = false; clearTimeout(holdTimer.current) } }, [bootstrap])
+  useEffect(() => { alive.current = true; bootstrap(); return () => { alive.current = false } }, [bootstrap])
   useEffect(() => { localStorage.setItem('conova.selection', JSON.stringify(selection)) }, [selection])
   useEffect(() => { localStorage.setItem('conova.mode', JSON.stringify(mode)) }, [mode])
   useEffect(() => { localStorage.setItem('conova.autosync', JSON.stringify(autoSync)) }, [autoSync])
@@ -219,47 +218,8 @@ function App() {
     } catch (error) { setMessage(error.message) }
     finally { setBusy('') }
   }
-  function beginGesture(event, tile) {
-    if (event.button !== 0 || view) return
-    event.currentTarget.setPointerCapture(event.pointerId)
-    gesture.current = { x: event.clientX, y: event.clientY, axis: null }; suppressClick.current = false
-    clearTimeout(holdTimer.current)
-    holdTimer.current = setTimeout(() => { suppressClick.current = true; gesture.current = null; setMessage(''); setView('controls') }, 560)
-  }
-  function moveGesture(event) {
-    const start = gesture.current
-    if (!start || view) return
-    const dx = event.clientX - start.x, dy = event.clientY - start.y
-    if (Math.hypot(dx, dy) <= 9) return
-    clearTimeout(holdTimer.current)
-    if (!start.axis) start.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
-    scene.current.dataset.dragging = 'true'
-    scene.current.style.setProperty('--drag-x', `${start.axis === 'x' ? dx * .65 : 0}px`)
-    scene.current.style.setProperty('--drag-y', `${start.axis === 'y' ? dy * .65 : 0}px`)
-  }
-  function endGesture(event) {
-    clearTimeout(holdTimer.current)
-    scene.current.removeAttribute('data-dragging')
-    scene.current.style.setProperty('--drag-x', '0px')
-    scene.current.style.setProperty('--drag-y', '0px')
-    const start = gesture.current; gesture.current = null
-    if (!start || view) return
-    const dx = event.clientX - start.x, dy = event.clientY - start.y
-    if (Math.max(Math.abs(dx), Math.abs(dy)) < 40) return
-    suppressClick.current = true
-    if (Math.abs(dx) > Math.abs(dy) * 1.15) advance(dx < 0 ? 1 : -1); else changeCollection(dy < 0 ? 1 : -1)
-  }
+  const vm = { view, openView, setView, library, collection, collectionIndex, track, trackIndex, changeCollection, user, demo, ready, busy, message, setMessage, mode, setMode, qr, qrStatus, generateQr, accountLogin, startDemo, logout, sources, sourceTab, setSourceTab, sourceLoading, loadSources, toggleSource, autoSync, setAutoSync, sync, select, player, rowPositions, advance, bootstrap }
 
-  const compact = sceneSize.width < 650, tileSize = compact ? Math.max(150, sceneSize.width / 2.25) : Math.max(185, Math.min(320, Math.max(sceneSize.width / 4.8, sceneSize.height / 3.2))), step = tileSize
-  const tiles = []
-  if (library.length) {
-    for (const { item, index: row, offset: y } of library.map((item, index) => { let offset = index - collectionIndex; if (offset > library.length / 2) offset -= library.length; if (offset < -library.length / 2) offset += library.length; return { item, index, offset } }).filter((row) => Math.abs(row.offset) <= 2)) {
-      const center = row === collectionIndex ? trackIndex : Math.min(rowPositions.current[item.id] || trackIndex, Math.max(0, item.tracks.length - 1))
-      for (let column = Math.max(0, center - 5); column < Math.min(item.tracks.length, center + 6); column++) tiles.push({ key: `${item.id}:${item.tracks[column].id}`, track: item.tracks[column], x: column - center, y, row, column, active: row === collectionIndex && column === trackIndex })
-    }
-  } else { for (let y = -2; y <= 2; y++) for (let x = -5; x <= 5; x++) tiles.push({ key: `placeholder:${x}:${y}`, x, y, placeholder: true }) }
-  const vm = { view, openView, setView, library, collection, collectionIndex, track, user, demo, ready, busy, message, setMessage, mode, setMode, qr, qrStatus, generateQr, accountLogin, startDemo, logout, sources, sourceTab, setSourceTab, sourceLoading, loadSources, toggleSource, autoSync, setAutoSync, sync, select, player, rowPositions, advance, bootstrap }
-
-  return <MusicCanvas {...{ player, view, mode, tiles, tileSize, step, sceneSize, scattered, scene, vm, beginGesture, moveGesture, endGesture, suppressClick, holdTimer, gesture, select, track, openView }} />
+  return <MusicCanvas scene={scene} sceneSize={sceneSize} vm={vm} />
 }
 createRoot(document.getElementById('root')).render(<App />)
