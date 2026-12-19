@@ -3,7 +3,7 @@ import QRCode from 'qrcode'
 import { createLocalService } from './local-service'
 
 const bridge = registerPlugin('ConovaNative')
-let nativeMediaActive = false
+let nativeMediaActive = false, mediaProvider = 'bilibili'
 const updateMedia = (options) => {
   if (options?.playing) nativeMediaActive = true
   if (!options?.playing && !nativeMediaActive) return undefined
@@ -16,13 +16,21 @@ const service = createLocalService({
   },
   fetcher: async (url, options) => {
     options.signal?.throwIfAborted()
-    const result = await bridge.request({ url: String(url), headers: options.headers })
+    const result = await bridge.request({ url: String(url), headers: options.headers, body: options.body })
     options.signal?.throwIfAborted()
     return { ok: result.status >= 200 && result.status < 300, status: result.status, json: async () => JSON.parse(result.data), headers: { getSetCookie: () => result.setCookies || [] } }
   },
-  media: { register: (options) => bridge.registerAudio(options), update: updateMedia, clear: () => { nativeMediaActive = false; return bridge.clearMedia() } },
-  login: () => bridge.login(),
-  clearLogin: () => bridge.clearLogin(),
+  media: {
+    register: options => { mediaProvider = options.provider || 'bilibili'; return bridge.registerAudio(options) },
+    update: updateMedia,
+    clear: provider => {
+      const stop = mediaProvider === provider
+      if (stop) nativeMediaActive = false
+      return bridge.clearMedia({ provider, stop })
+    },
+  },
+  login: provider => bridge.login({ provider }),
+  clearLogin: provider => bridge.clearLogin({ provider }),
   qrImage: (url) => QRCode.toDataURL(url, { width: 240, margin: 1, errorCorrectionLevel: 'M' }),
 })
 

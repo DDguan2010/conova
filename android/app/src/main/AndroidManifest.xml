@@ -25,7 +25,7 @@
 
         </activity>
 
-        <activity android:name=".BiliLoginActivity" android:exported="false" android:theme="@style/AppTheme.NoActionBar" />
+        <activity android:name=".MusicLoginActivity" android:exported="false" android:theme="@style/AppTheme.NoActionBar" />
 
         <service
             android:name=".ConovaPlaybackService"

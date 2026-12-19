@@ -1,31 +1,47 @@
 import { canAccountLogin } from './api'
+import { platforms, providerOf } from '../server/platforms'
+import { LyricsView } from './LyricsView'
 
 export const MODES = [{ id: 'sequence', title: '顺序播放' }, { id: 'shuffle', title: '随机播放' }, { id: 'single', title: '单曲循环' }]
 
 export function CenterView({ vm: v }) {
   const back = (target) => <button className="text-option back" onClick={() => v.openView(target)}>返回</button>
+  const name = platforms[v.platform].name
+  const bili = v.platform === 'bilibili'
+  const hasLibrary = v.library.some(row => row.tracks.length)
+  const accountList = (status = false) => Object.entries(platforms).map(([id, platform]) => {
+    const profile = v.accounts[id]
+    return <button key={id} className="text-option account-option" disabled={!v.ready || !!v.busy} onClick={() => v.chooseAccount(id)}>
+      <span>{platform.name}</span>
+      {status && <span className={profile && !profile.expired && !profile.offline ? '' : 'muted'}>{profile?.expired ? '已过期' : profile?.offline ? '未验证' : profile ? '已登录' : '未登录'}</span>}
+    </button>
+  })
   return <section className={`center-view view-${v.view}`} key={v.view} aria-label="设置" onPointerDown={(event) => event.stopPropagation()}>
-    {v.view === 'welcome' && <div className="text-menu">
-      <button className="text-option" onClick={v.generateQr} disabled={!v.ready || !!v.busy}>扫码登录</button>
-      {canAccountLogin && <button className="text-option" onClick={v.accountLogin} disabled={!!v.busy}>账号登录</button>}
-    </div>}
+    {v.view === 'welcome' && <div className="text-menu">{accountList()}</div>}
 
     {v.view === 'login' && <>
-      <div className={`qr-code ${v.qrStatus === 'expired' ? 'expired' : ''}`}>
-        {v.qr ? <img src={v.qr.image} alt="B 站登录二维码" /> : <span className="loading-square" aria-label="正在获取二维码" />}
-        {v.qrStatus === 'expired' && <button className="qr-refresh" onClick={v.generateQr}>重新获取</button>}
-      </div>
-      <p className="qr-state">{v.busy === 'account' ? '等待账号登录' : v.qrStatus === 'scanned' ? '请在手机上确认' : v.qrStatus === 'expired' ? '二维码已过期' : '等待扫码'}</p>
-      <div className="text-menu compact-menu">
-        <button className="text-option" onClick={v.generateQr} disabled={!!v.busy}>刷新二维码</button>
-        {canAccountLogin && <button className="text-option" onClick={v.accountLogin} disabled={!!v.busy}>账号登录</button>}
-        {back(v.library.length ? 'settings' : 'welcome')}
-      </div>
+      {v.platform !== 'qq' && v.busy !== 'account' && <>
+        {(v.qr || v.busy === 'qr') && <div className={`qr-code ${v.qrStatus === 'expired' ? 'expired' : ''}`}>
+          {v.qr ? <img src={v.qr.image} alt={name + '登录二维码'} /> : <span className="loading-square" aria-label="正在获取二维码" />}
+          {v.qrStatus === 'expired' && <button className="qr-refresh" onClick={() => v.generateQr()}>重新获取</button>}
+        </div>}
+        {v.qr && <p className="qr-state">{v.qrStatus === 'scanned' ? '请在手机上确认' : v.qrStatus === 'expired' ? '二维码已过期' : (v.qr.scanner || name) + ' 扫码登录'}</p>}
+        <button className="text-option" onClick={() => v.generateQr()} disabled={!!v.busy}>刷新二维码</button>
+      </>}
+      {canAccountLogin && v.platform !== 'qishui' && <button className="text-option" onClick={() => v.accountLogin()} disabled={!!v.busy}>账号登录</button>}
+      <button className="text-option back" disabled={v.busy === 'account'} onClick={() => v.cancelLogin()}>返回</button>
+    </>}
+
+    {v.view === 'lyrics' && v.track && <>
+      <LyricsView key={v.track.id} track={v.track} player={v.player} />
+      {v.player.preview && <span className="preview-state">试听</span>}
+      {back('controls')}
     </>}
 
     {v.view === 'controls' && <div className="text-menu">
       <div className="mode-options">{MODES.map(({ id, title }) => <button key={id} className={`text-option ${v.mode === id ? 'selected' : ''}`} aria-pressed={v.mode === id} onClick={() => { v.setMode(id); v.openView(null) }}>{title}</button>)}</div>
-      <button className="text-option" onClick={() => v.openView('manage')}>管理专辑</button>
+      {v.track && providerOf(v.track) !== 'bilibili' && <button className="text-option" onClick={() => v.openView('lyrics')}>歌词</button>}
+      <button className="text-option" onClick={() => { if (v.accounts[providerOf(v.collection)]) v.choosePlatform(providerOf(v.collection)); v.openView('manage') }}>管理专辑</button>
       <button className="text-option" onClick={() => v.openView('settings')}>设置</button>
       {back(null)}
     </div>}
@@ -39,25 +55,39 @@ export function CenterView({ vm: v }) {
     </div>}
 
     {v.view === 'manage' && <>
-      {!v.user || v.demo ? <div className="text-menu"><button className="text-option" onClick={v.generateQr}>扫码登录</button>{canAccountLogin && <button className="text-option" onClick={v.accountLogin}>账号登录</button>}</div> : <>
-        <div className="source-tabs"><button className={`text-option ${v.sourceTab === 'owned' ? 'selected' : ''}`} onClick={() => v.setSourceTab('owned')}>我的收藏夹</button><button className={`text-option ${v.sourceTab === 'followed' ? 'selected' : ''}`} onClick={() => v.setSourceTab('followed')}>我追的合集/收藏夹</button></div>
+      {!v.loggedIn || v.demo ? <div className="text-menu">{accountList()}</div> : <>
+        {Object.keys(v.accounts).length > 1 && <div className="platform-tabs">
+          {Object.keys(v.accounts).map(id => <button key={id} className="text-option" aria-pressed={id === v.platform}
+            disabled={!!v.busy} onClick={() => v.choosePlatform(id)}>{platforms[id].name}</button>)}
+        </div>}
+        <div className="source-tabs">
+          <button className={`text-option ${v.sourceTab === 'owned' ? 'selected' : ''}`} onClick={() => v.setSourceTab('owned')}>{bili ? '我的收藏夹' : '我的歌单'}</button>
+          <button className={`text-option ${v.sourceTab === 'followed' ? 'selected' : ''}`} onClick={() => v.setSourceTab('followed')}>{bili ? '我追的合集/收藏夹' : '收藏的歌单'}</button>
+        </div>
         <div className="source-list scroll-area">
           {v.sourceLoading ? <span className="status-text">正在读取</span> : v.sources[v.sourceTab].length ? v.sources[v.sourceTab].map((source) => {
             const added = v.library.some((item) => item.id === source.id)
             return <button className="text-option source-item" key={source.id} disabled={!!v.busy} aria-pressed={added} onClick={() => v.toggleSource(source)}><span>{source.title}</span><span className={`selection-mark ${added ? 'checked' : ''} ${v.busy === source.id ? 'working' : ''}`} /></button>
           }) : <span className="status-text">暂无收藏</span>}
         </div>
-        <button className="text-option" onClick={v.loadSources} disabled={!!v.busy}>刷新列表</button>
+        <button className="text-option" onClick={v.loadSources} disabled={!!v.busy || v.sourceLoading}>刷新列表</button>
+        <button className="text-option" onClick={() => v.openView('account')}>账号</button>
       </>}
-      {back(v.library.length ? null : 'welcome')}
+      {hasLibrary && back(null)}
     </>}
 
     {v.view === 'account' && <div className="text-menu">
-      {v.user && <span className="account-name">{v.user.name}</span>}
-      {!v.user && <button className="text-option" onClick={v.generateQr}>扫码登录</button>}
-      {canAccountLogin && !v.user && <button className="text-option" onClick={v.accountLogin} disabled={!!v.busy}>账号登录</button>}
-      {(v.user || v.demo) && <button className="text-option" onClick={v.logout} disabled={!!v.busy}>{v.demo ? '退出体验' : '退出登录'}</button>}
-      {back('settings')}
+      {accountList(true)}
+      {v.demo && <button className="text-option" onClick={v.logout} disabled={!!v.busy}>退出体验</button>}
+      {back(hasLibrary ? 'settings' : 'manage')}
+    </div>}
+
+    {v.view === 'profile' && <div className="text-menu">
+      <span className="account-name">{v.accounts[v.platform]?.name || name}</span>
+      <button className="text-option" onClick={() => v.openView('manage')}>管理专辑</button>
+      <button className="text-option" disabled={!!v.busy} onClick={() => v.platform === 'qq' ? v.accountLogin() : v.generateQr()}>重新登录</button>
+      <button className="text-option" onClick={v.logout} disabled={!!v.busy}>退出登录</button>
+      {back('account')}
     </div>}
 
     {v.view === 'error' && <>

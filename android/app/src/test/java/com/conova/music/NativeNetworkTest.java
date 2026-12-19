@@ -21,6 +21,18 @@ public class NativeNetworkTest {
         assertFalse(NativeNetwork.allowed("https://evil.com/cover.jpg", "image"));
     }
 
+    @Test public void handlesOtherMusicApisWithoutWideningTheHostBoundary() {
+        for (String host : new String[]{"api.qishui.com", "beta-luna.douyin.com", "music.163.com", "c.y.qq.com", "u.y.qq.com"}) {
+            assertTrue(NativeNetwork.allowed("https://" + host + "/api", "api"));
+            assertFalse(NativeNetwork.allowed("https://" + host + ".example.org/api", "api"));
+            assertFalse(NativeNetwork.allowed("http://" + host + "/api", "api"));
+        }
+        for (String host : new String[]{"p3-luna.douyinpic.com", "p2.music.126.net", "y.gtimg.cn"}) {
+            assertTrue(NativeNetwork.allowed("https://" + host + "/image", "image"));
+            assertFalse(NativeNetwork.allowed("https://" + host + "/api", "api"));
+        }
+    }
+
     @Test public void boundsLargeRangesWithoutChangingSmallOrSuffixRequests() {
         assertEquals("bytes=0-2097151", NativeNetwork.audioRange("bytes=0-"));
         assertEquals("bytes=100000000-102097151", NativeNetwork.audioRange("bytes=100000000-999999999"));

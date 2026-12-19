@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { trackPath } from '../server/platforms'
 import { api, coverUrl, mediaUrl } from './api'
 
 export function usePlayer({ onEnd, onError }) {
   const audio = useRef(null), graph = useRef(null), generation = useRef(0), current = useRef(null), desired = useRef(false)
   const pendingSeek = useRef(null), request = useRef(null)
   const [playing, setPlaying] = useState(false), [loading, setLoading] = useState(false), [position, setPosition] = useState(0), [duration, setDuration] = useState(0)
+  const [playback, setPlayback] = useState({})
   const [volume, setVolumeState] = useState(() => Number(localStorage.getItem('conova.volume') ?? 0.7))
   const callbacks = useRef({ onEnd, onError }); callbacks.current = { onEnd, onError }
   useEffect(() => {
@@ -39,19 +41,23 @@ export function usePlayer({ onEnd, onError }) {
     request.current?.abort()
     const controller = new AbortController(); request.current = controller
     pendingSeek.current = null
+    setPlayback({})
     desired.current = autoplay; element.pause(); element.removeAttribute('src'); element.load(); setPlaying(false); setPosition(0); setDuration(track.duration || 0); setLoading(autoplay); current.current = null
     try {
       if (autoplay) await ensureGraph()
-      const result = track.demo ? { url: '/audio/ambient.wav', duration: 60 } : await api(`/track/${track.bvid}`, { signal: controller.signal })
+      const result = track.demo ? { url: '/audio/ambient.wav', duration: 60 } : await api(`/track/${trackPath(track)}`, { signal: controller.signal })
       if (generation.current !== id) return
+      setPlayback({ preview: result.preview, offset: result.offset || 0 })
       element.src = mediaUrl(result.url); current.current = track.id
       if (result.duration > 0) setDuration(result.duration)
       if (desired.current) await element.play(); else setLoading(false)
+      if (generation.current !== id) return
       if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: track.title, artist: track.artist, album: 'conova', artwork: track.cover ? [{ src: new URL(coverUrl(track.cover), location.href).href, sizes: '512x512', type: 'image/jpeg' }] : [] })
+      return result
     } catch (error) {
       if (generation.current !== id) return
       setLoading(false); setPlaying(false)
-      if (error.name !== 'AbortError') callbacks.current.onError?.(error.name === 'NotAllowedError' ? '点击封面即可开始播放。' : error.message)
+      if (error.name !== 'AbortError') callbacks.current.onError?.(error.name === 'NotAllowedError' ? '点击封面即可开始播放。' : error.message, error.status === 403 && desired.current)
     }
   }, [ensureGraph])
   const toggle = useCallback(async (track) => {
@@ -65,7 +71,7 @@ export function usePlayer({ onEnd, onError }) {
   const stop = useCallback(() => {
     generation.current++; request.current?.abort(); pendingSeek.current = null; desired.current = false; current.current = null; audio.current?.pause()
     if (audio.current) { audio.current.removeAttribute('src'); audio.current.load() }
-    setPosition(0); setDuration(0); setLoading(false); setPlaying(false)
+    setPlayback({}); setPosition(0); setDuration(0); setLoading(false); setPlaying(false)
   }, [])
   const seek = useCallback((value) => {
     const element = audio.current
@@ -78,5 +84,5 @@ export function usePlayer({ onEnd, onError }) {
     if (element.readyState >= 1) element.currentTime = target
   }, [duration])
   const setVolume = (value) => { setVolumeState(value); if (audio.current) audio.current.volume = value; localStorage.setItem('conova.volume', String(value)) }
-  return { playing, loading, position, duration, volume, setVolume, load, toggle, stop, seek, audio, graph }
+  return { ...playback, playing, loading, position, duration, volume, setVolume, load, toggle, stop, seek, audio, graph }
 }

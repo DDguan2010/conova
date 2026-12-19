@@ -5,7 +5,10 @@ export const native = Capacitor.getPlatform() === 'android'
 export const canAccountLogin = native || Boolean(window.conova?.login)
 const base = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
 const local = native ? import('./android-service') : null
-export async function accountLogin() { return native ? (await local).androidLogin() : window.conova.login() }
+export async function accountLogin(provider = 'bilibili') {
+  if (!canAccountLogin) throw new Error('请在 Windows 或 Android 客户端登录 QQ 音乐。')
+  return native ? (await local).androidLogin(provider) : window.conova.login(provider)
+}
 export async function updateNativeMedia(options) { if (native) return (await local).androidMedia.update(options) }
 export async function listenNativeMedia(callback) { if (native) return (await local).androidMedia.addListener('mediaControl', callback) }
 export function mediaUrl(path) { return !native && path?.startsWith('/api/') ? `${base}${path}` : path }

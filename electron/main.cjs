@@ -23,24 +23,49 @@ async function start() {
   await mainWindow.loadURL(origin)
 }
 
-ipcMain.handle('conova:login', async (event) => {
+const logins = {
+  bilibili: { title: 'Bilibili', url: 'https://passport.bilibili.com/login', origin: 'https://www.bilibili.com/', domain: 'bilibili.com', keys: ['SESSDATA'] },
+  netease: { title: '网易云音乐', url: 'https://music.163.com/#/login', origin: 'https://music.163.com/', domain: '163.com', keys: ['MUSIC_U'] },
+  qq: { title: 'QQ 音乐', url: 'https://y.qq.com/n/ryqq/profile', origin: 'https://y.qq.com/', domain: 'qq.com', keys: ['qqmusic_key', 'qm_keyst'] }
+}
+ipcMain.handle('conova:login', async (event, provider = 'bilibili') => {
   validateSender(event)
   if (loginWindow) { loginWindow.focus(); return { cancelled: true } }
-  const loginSession = session.fromPartition('persist:conova-bilibili')
+  if (!Object.hasOwn(logins, provider)) throw new Error('不支持的登录方式。')
+  const config = logins[provider]
+  const allowed = value => {
+    try {
+      const url = new URL(value)
+      return url.protocol === 'https:' && !url.port && (url.hostname === config.domain || url.hostname.endsWith('.' + config.domain))
+    } catch { return false }
+  }
+  const partition = 'login-' + randomBytes(16).toString('hex')
+  const loginSession = session.fromPartition(partition)
   return new Promise((resolve) => {
     let completed = false, checking = false
-    loginWindow = new BrowserWindow({ width: 1024, height: 760, backgroundColor: '#fff', title: '哔哩哔哩 · 账号登录', autoHideMenuBar: true, webPreferences: { partition: 'persist:conova-bilibili', nodeIntegration: false, contextIsolation: true, sandbox: true } })
-    loginWindow.webContents.setWindowOpenHandler(({ url }) => { if (isOfficial(url)) shell.openExternal(url); return { action: 'deny' } })
-    loginWindow.webContents.on('will-navigate', (navigation, url) => { if (!isOfficial(url)) navigation.preventDefault() })
+    loginWindow = new BrowserWindow({ width: 1024, height: 760, backgroundColor: '#fff', title: config.title, autoHideMenuBar: true, webPreferences: { partition, nodeIntegration: false, contextIsolation: true, sandbox: true } })
+    loginWindow.webContents.setWindowOpenHandler(({ url }) => allowed(url)
+      ? { action: 'allow', overrideBrowserWindowOptions: { parent: loginWindow, autoHideMenuBar: true, webPreferences: { partition, nodeIntegration: false, contextIsolation: true, sandbox: true } } }
+      : { action: 'deny' })
+    loginWindow.webContents.on('will-navigate', (navigation, url) => { if (!allowed(url)) navigation.preventDefault() })
     const check = async () => {
       if (completed || checking) return
       checking = true
       try {
-        const cookies = await loginSession.cookies.get({ domain: '.bilibili.com' })
-        if (!cookies.some((cookie) => cookie.name === 'SESSDATA' && cookie.value)) return
+        const cookies = await loginSession.cookies.get({ url: config.origin })
+        if (!cookies.some((cookie) => config.keys.includes(cookie.name) && cookie.value)) return
         const appCookies = await mainWindow.webContents.session.cookies.get({ url: origin, name: 'conova_session' })
-        const response = await fetch(`${origin}/api/auth/desktop`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: appCookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ') }, body: JSON.stringify({ cookies: cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; '), bridgeToken }) })
-        if (!response.ok) return
+        if (completed) return
+        const response = await fetch(`${origin}/api/auth/desktop`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: appCookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ') }, body: JSON.stringify({ provider, cookies: cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; '), bridgeToken }) })
+        if (completed) return
+        if (!response.ok) {
+          const { error } = await response.json()
+          if (completed) return
+          completed = true
+          loginWindow?.destroy()
+          resolve({ error: error || '登录失败。' })
+          return
+        }
         completed = true
         clearInterval(timer)
         loginWindow?.destroy(); loginWindow = null
@@ -48,11 +73,11 @@ ipcMain.handle('conova:login', async (event) => {
       } finally { checking = false }
     }
     const timer = setInterval(() => { check().catch(() => {}) }, 2000)
-    loginWindow.on('closed', () => { clearInterval(timer); loginWindow = null; if (!completed) { completed = true; resolve({ cancelled: true }) } })
-    loginWindow.loadURL('https://passport.bilibili.com/login').catch(() => {})
+    loginWindow.on('closed', () => { clearInterval(timer); loginSession.clearStorageData().catch(() => {}); loginWindow = null; if (!completed) { completed = true; resolve({ cancelled: true }) } })
+    loginWindow.loadURL(config.url).catch(() => {})
   })
 })
-ipcMain.handle('conova:clearLogin', async (event) => { validateSender(event); await session.fromPartition('persist:conova-bilibili').clearStorageData(); return true })
+ipcMain.handle('conova:clearLogin', async (event, provider = 'bilibili') => { validateSender(event); if (provider !== 'bilibili') return true; await session.fromPartition('persist:conova-bilibili').clearStorageData(); return true })
 app.whenReady().then(start).catch((error) => { console.error(error); app.quit() })
 app.on('window-all-closed', () => app.quit())
 app.on('before-quit', () => { server?.closeAllConnections(); server?.close() })

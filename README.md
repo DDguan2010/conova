@@ -4,7 +4,7 @@
 
 <h1 align="center">Conova</h1>
 
-<p align="center">面向 Bilibili 内容的极简音乐播放器</p>
+<p align="center">Windows 与 Android 上的极简音乐播放器</p>
 
 <p align="center">
   <a href="https://github.com/DDguan2010/conova/releases/latest">最新版本</a>
@@ -12,7 +12,7 @@
   <a href="https://github.com/DDguan2010/conova/actions">构建状态</a>
 </p>
 
-Conova 是一款基于 Node.js、React、Electron 和 Capacitor 构建的音乐播放器。它将 Bilibili 收藏夹、合集和追更内容整理为专辑式播放界面，当前支持 Windows 和 Android，并提供浏览器开发模式。
+Conova 使用 Node.js、React、Electron 和 Capacitor 构建。每个收藏夹、歌单或推荐队列在网格里占一行，每首歌对应一张方形封面。
 
 项目的核心设计是克制、直接和连续：主播放界面不显示多余文字或传统播放按钮，用户通过点击封面播放或暂停，通过手势切换音乐和专辑；设置与管理操作以统一的文字界面呈现。
 
@@ -29,13 +29,30 @@ Conova 是一款基于 Node.js、React、Electron 和 Capacitor 构建的音乐�
 - **长音频优化**：支持 HTTP/HTTPS 音频地址、备用节点切换、Range 分段读取和长音频快速拖动。
 - **独立客户端**：Android 和 Windows 均可直接运行，不要求额外部署 Conova 服务。
 
+## 账号与音乐平台
+
+首次打开时任选一个平台登录即可。长按封面，进入「设置 → 账号」可查看状态、添加其他平台或单独退出。退出时只移除该平台在本机的账号和专辑，平台上的歌单不受影响。
+
+| 平台 | 登录方式 | 可添加的内容 |
+| --- | --- | --- |
+| Bilibili | 扫码或官方登录页 | 我的收藏夹、我追的合集和收藏夹 |
+| 汽水音乐 | 按二维码旁的提示扫码，平台可能要求用抖音确认 | 我喜欢的音乐、创建和收藏的歌单、无限推荐 |
+| 网易云音乐 | 扫码或官方登录页 | 我喜欢的音乐、创建和收藏的歌单、私人 FM |
+| QQ 音乐 | Windows 或 Android 客户端内的 QQ 音乐官方页面 | 我喜欢的音乐、创建和收藏的歌单、猜你喜欢 |
+
+长按封面进入「管理专辑」后，选择平台和歌单。勾选的内容会和其他平台的专辑一起显示。推荐队列会在接近末尾时加载更多歌曲，并保留近期播放记录。
+
+播放汽水音乐、网易云音乐或 QQ 音乐时，长按并选择「歌词」即可查看同步滚动的歌词。点选歌词可以跳转，手动滚动后会自动回到当前句。没有时间戳的歌词可以手动浏览。
+
+平台接口可能调整。歌曲能否播放以及可播放的时长取决于平台返回的网页音源和账号权限。部分歌曲只提供试听，歌词页会标明「试听」。Conova 不提供受保护音频的解密功能。
+
 ## 下载
 
-当前版本：**0.2.0**
+当前版本为 **0.3.0**
 
-- [Android APK](https://github.com/DDguan2010/conova/releases/download/v0.2.0/Conova-0.2.0-android.apk)
-- [Windows x64 安装包](https://github.com/DDguan2010/conova/releases/download/v0.2.0/Conova-0.2.0-windows-x64-setup.exe)
-- [SHA256 校验文件](https://github.com/DDguan2010/conova/releases/download/v0.2.0/SHA256SUMS.txt)
+- [Android APK](https://github.com/DDguan2010/conova/releases/download/v0.3.0/Conova-0.3.0-android.apk)
+- [Windows x64 安装包](https://github.com/DDguan2010/conova/releases/download/v0.3.0/Conova-0.3.0-windows-x64-setup.exe)
+- [SHA256 校验文件](https://github.com/DDguan2010/conova/releases/download/v0.3.0/SHA256SUMS.txt)
 
 Android APK 的签名由仓库正式签名密钥生成。Windows 安装包当前未配置代码签名证书。
 
@@ -60,7 +77,7 @@ npm install
 npm run dev
 ```
 
-开发服务器默认使用 `http://127.0.0.1:5173`。浏览器开发模式通过本地 Node.js 服务访问 Bilibili 接口，服务默认监听 `127.0.0.1:3210`。
+开发服务器默认使用 `http://127.0.0.1:5173`。浏览器开发模式通过本地 Node.js 服务访问平台接口，服务默认监听 `127.0.0.1:3210`。需要官方登录窗口的流程请在客户端中验证。
 
 如需直接查看交互样本，可打开：
 
@@ -92,7 +109,7 @@ npm run pack:win
 
 目录版程序位于 `release/win-unpacked/Conova.exe`。分发目录版程序时，应保留整个 `win-unpacked` 目录。
 
-Windows 客户端内置本地 Node.js 服务。账号登录使用 Bilibili 官方登录页面，支持扫码登录和账号登录流程。
+Windows 客户端内置本地 Node.js 服务。各平台的网页登录窗口使用独立的临时会话，验证后的账号数据在本机加密保存。
 
 ## Android
 
@@ -105,10 +122,10 @@ npm run android:sync
 npm run android:open
 ```
 
-Android 客户端通过原生 HTTPS 网络访问 Bilibili，并在本地完成以下功能：
+Android 客户端通过原生 HTTPS 网络访问各平台，并在本地完成以下功能：
 
-- Bilibili 扫码和官方页面登录
-- 收藏夹、合集和追更来源同步
+- 多账号登录和登录状态检查
+- 收藏夹、合集、歌单和推荐队列同步
 - 音频播放、进度拖动和备用节点切换
 - Android 通知栏与锁屏播放控制
 - 本地登录状态、专辑和播放授权管理
@@ -120,7 +137,7 @@ Android 客户端通过原生 HTTPS 网络访问 Bilibili，并在本地完成�
 | 目录 | 作用 |
 | --- | --- |
 | `src/` | React 播放界面、手势交互、播放状态和 Android 桥接 |
-| `server/` | 浏览器和 Windows 客户端使用的 Node.js 服务及 Bilibili 接口封装 |
+| `server/` | 本地 Node.js 服务、跨端共用的账号与专辑管理逻辑、各平台接口 |
 | `electron/` | Windows Electron 主进程和桌面端服务启动逻辑 |
 | `android/` | Capacitor Android 工程、原生网络、媒体服务和安全存储 |
 | `tests/` | Node.js 接口测试、状态逻辑测试和 Playwright 界面测试 |

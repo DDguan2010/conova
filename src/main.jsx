@@ -1,27 +1,47 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { api, canAccountLogin, accountLogin as loginWithAccount, native, updateNativeMedia, listenNativeMedia } from './api'
+import { api, native, updateNativeMedia, listenNativeMedia } from './api'
 import { demoLibrary } from './demo'
 import { usePlayer } from './usePlayer'
 import { MusicCanvas } from './MusicCanvas'
+import { useAccounts } from './useAccounts'
+import { providerOf } from '../server/platforms'
 import './styles.css'
 
 const saved = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback } catch { return fallback } }
 
 function App() {
-  const [library, setLibrary] = useState([]), [demo, setDemo] = useState(false), [user, setUser] = useState(null), [ready, setReady] = useState(false)
+  const [library, setLibrary] = useState([]), [demo, setDemo] = useState(false), [ready, setReady] = useState(false)
   const [view, setView] = useState('welcome'), [selection, setSelection] = useState(() => saved('conova.selection', { collectionId: null, trackId: null }))
-  const [mode, setMode] = useState(() => saved('conova.mode', 'sequence')), [sources, setSources] = useState({ owned: [], followed: [] }), [sourceTab, setSourceTab] = useState('owned')
-  const [sourceLoading, setSourceLoading] = useState(false), [busy, setBusy] = useState(''), [message, setMessage] = useState('')
-  const [qr, setQr] = useState(null), [qrStatus, setQrStatus] = useState('waiting')
+  const [mode, setMode] = useState(() => saved('conova.mode', 'sequence'))
+  const [busy, setBusy] = useState(''), [message, setMessage] = useState('')
+  const radioRequests = useRef(new Map())
+  const skipped = useRef(0)
   const [autoSync, setAutoSync] = useState(() => saved('conova.autosync', true)), [sceneSize, setSceneSize] = useState({ width: 1400, height: 590 })
   const scene = useRef(null), rowPositions = useRef({}), history = useRef([]), syncLock = useRef(false), alive = useRef(true), state = useRef({})
   const collectionIndex = Math.max(0, library.findIndex((item) => item.id === selection.collectionId)), collection = library[collectionIndex]
   const trackIndex = Math.max(0, collection?.tracks.findIndex((item) => item.id === selection.trackId) ?? 0), track = collection?.tracks[trackIndex]
-  const player = usePlayer({ onEnd: () => state.current.advance(1, { ended: true, autoplay: true }), onError: (error) => { setMessage(error); setView('error') } })
+  const player = usePlayer({
+    onEnd: () => state.current.advance(1, { ended: true, autoplay: true }),
+    onError: (error, unavailable) => {
+      const current = state.current
+      if (unavailable && current.collection?.kind === 'radio' && current.mode !== 'single' && skipped.current < 4) {
+        skipped.current++
+        current.advance(1, { autoplay: true })
+        return
+      }
+      skipped.current = 0
+      setMessage(error)
+      setView('error')
+    }
+  })
+  useEffect(() => { if (player.playing) skipped.current = 0 }, [player.playing])
   state.current = { library, selection, collection, collectionIndex, trackIndex, track, player, view, mode, demo }
 
   const openView = (next) => { setMessage(''); setView(next) }
+  const account = useAccounts({ view, openView, setLibrary, setSelection, state, demo, setDemo, setBusy, setMessage })
+  const { restore, loggedIn } = account
+  state.current.openView = openView
   const bootstrap = useCallback(async () => {
     setMessage('')
     if (new URLSearchParams(location.search).has('demo')) {
@@ -31,10 +51,11 @@ function App() {
     try {
       const session = await api('/session')
       if (!alive.current) return
-      setUser(session.user); setLibrary(session.library); setView(session.library.length ? null : session.user ? 'manage' : 'welcome')
+      const linked = restore(session)
+      setView(session.library.some(row => row.tracks.length) ? null : linked ? 'manage' : 'welcome')
     } catch (error) { if (alive.current) { setMessage(error.message); setView('welcome') } }
     finally { if (alive.current) setReady(true) }
-  }, [])
+  }, [restore])
   useEffect(() => { alive.current = true; bootstrap(); return () => { alive.current = false } }, [bootstrap])
   useEffect(() => { localStorage.setItem('conova.selection', JSON.stringify(selection)) }, [selection])
   useEffect(() => { localStorage.setItem('conova.mode', JSON.stringify(mode)) }, [mode])
@@ -45,8 +66,8 @@ function App() {
     return () => observer.disconnect()
   }, [])
 
-  const select = useCallback((row, column, autoplay = true, addHistory = true) => {
-    const item = state.current.library[row], song = item?.tracks[column]
+  const select = useCallback((row, column, autoplay = true, addHistory = true, updated) => {
+    const item = updated || state.current.library[row], song = item?.tracks[column]
     if (!item) return
     if (song?.unavailable) { setMessage('这个视频已经失效，选择其他封面继续听。'); setView('error'); return }
     if (addHistory && state.current.track) {
@@ -54,9 +75,27 @@ function App() {
       if (history.current.length > 100) history.current.shift()
     }
     rowPositions.current[item.id] = column
-    setSelection({ collectionId: item.id, trackId: song?.id || null }); setView(null); setMessage('')
+    setSelection({ collectionId: item.id, trackId: song?.id || null })
+    const view = state.current.view
+    if (!view || view === 'error' || (view === 'lyrics' && providerOf(song) === 'bilibili')) { setView(null); setMessage('') }
     if (song) player.load(song, autoplay); else player.stop()
   }, [player.load, player.stop])
+  const more = useCallback((source) => {
+    const pending = radioRequests.current
+    if (pending.has(source.id)) return pending.get(source.id)
+    const request = api('/library/more', { method: 'POST', body: { id: source.id, tail: source.tracks.at(-1)?.id } })
+      .then(row => {
+        setLibrary(items => items.map(item => item === source ? row : item))
+        return row
+      }).finally(() => pending.delete(source.id))
+    pending.set(source.id, request)
+    return request
+  }, [])
+  useEffect(() => {
+    if (collection?.kind === 'radio' && trackIndex >= collection.tracks.length - 5 && mode !== 'single' && !['manage', 'login'].includes(view)) {
+      more(collection).catch(() => {}) // Retry with visible feedback only at the end.
+    }
+  }, [collection?.id, collection?.tracks.at(-1)?.id, trackIndex, mode, more, view])
   const advance = useCallback((direction, { ended = false, autoplay } = {}) => {
     const current = state.current, songs = current.collection?.tracks || []
     if (!songs.length) return
@@ -67,15 +106,28 @@ function App() {
         if (row >= 0 && column >= 0) { select(row, column, autoplay ?? (current.player.playing || current.player.loading), false); return }
       }
     }
+    const radio = current.collection.kind === 'radio'
+    if (radio && direction > 0 && current.trackIndex === songs.length - 1 && !(ended && current.mode === 'single')) {
+      more(current.collection).then(row => {
+        const latest = state.current
+        if (latest.collection?.id !== row.id || latest.track?.id !== current.track.id) return
+        const next = row.tracks.findIndex(item => item.id === current.track.id) + 1
+        if (next > 0 && next < row.tracks.length) select(latest.collectionIndex, next, autoplay ?? latest.player.playing, true, row)
+      }).catch(error => {
+        if (state.current.track?.id === current.track.id) { setMessage(error.message); setView('error') }
+      })
+      return
+    }
     let index = current.trackIndex
     if (current.mode !== 'single' || !ended) {
-      if (current.mode === 'shuffle' && songs.length > 1) index = (index + 1 + Math.floor(Math.random() * (songs.length - 1))) % songs.length
+      if (!radio && current.mode === 'shuffle' && songs.length > 1) index = (index + 1 + Math.floor(Math.random() * (songs.length - 1))) % songs.length
       else index = (index + direction + songs.length) % songs.length
     }
     for (let count = 0; count < songs.length && songs[index]?.unavailable; count++) index = (index + direction + songs.length) % songs.length
     select(current.collectionIndex, index, autoplay ?? (current.player.playing || current.player.loading))
-  }, [select])
+  }, [select, more])
   state.current.advance = advance
+  state.current.cancelLogin = account.cancelLogin
   const changeCollection = useCallback((direction) => {
     const current = state.current
     if (!current.library.length) return
@@ -86,7 +138,11 @@ function App() {
     const handler = (event) => {
       if (event.target.closest('input, textarea, a, select')) return
       if (event.key === ' ' && event.target.closest('button')) return
-      if (event.key === 'Escape') { if (state.current.library.length) setView(null); return }
+      if (event.key === 'Escape') {
+        if (state.current.view === 'login') state.current.cancelLogin()
+        else if (state.current.library.length) setView(null)
+        return
+      }
       if (state.current.view) return
       if (['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', ' '].includes(event.key)) event.preventDefault()
       if (event.key === 'ArrowRight') advance(1)
@@ -130,7 +186,17 @@ function App() {
     try {
       const result = await api('/library/sync', { method: 'POST' })
       if (!alive.current) return
-      setLibrary(result.library)
+      const current = state.current
+      const refreshed = result.library.find(row => row.id === current.collection?.id)
+      if (refreshed && refreshed.kind !== 'radio' && current.track) {
+        if (refreshed.tracks.some(item => item.id === current.track.id)) {
+          setSelection({ collectionId: refreshed.id, trackId: current.track.id })
+        } else {
+          current.player.stop()
+          setSelection({ collectionId: refreshed.id, trackId: refreshed.tracks[0]?.id || null })
+        }
+      }
+      setLibrary(items => items.map(row => row.kind === 'radio' ? row : result.library.find(value => value.id === row.id) || row))
       const errors = result.results.filter((item) => !item.ok)
       if (errors.length && !silent) { setMessage(errors.map((item) => item.error).join('；')); setView('error') }
       else if (!silent) setMessage('所有专辑已同步。')
@@ -138,65 +204,22 @@ function App() {
     finally { syncLock.current = false; if (alive.current) setBusy('') }
   }, [])
   useEffect(() => {
-    if (!user || demo || !autoSync || !library.length) return
+    if (!loggedIn || demo || !autoSync || !library.length) return
     const interval = setInterval(() => { if (document.visibilityState === 'visible') sync(true) }, 5 * 60000)
     const resume = () => {
-      const oldest = Math.min(...state.current.library.map((item) => item.syncedAt || 0))
+      const oldest = Math.min(...state.current.library.filter(item => item.kind !== 'radio').map((item) => item.syncedAt || 0))
       if (document.visibilityState === 'visible' && Date.now() - oldest > 5 * 60000) sync(true)
     }
     document.addEventListener('visibilitychange', resume); resume()
     return () => { clearInterval(interval); document.removeEventListener('visibilitychange', resume) }
-  }, [user, demo, autoSync, library.length, sync])
-  const loadSources = useCallback(async () => {
-    setSourceLoading(true)
-    try { setSources(await api('/sources')) } catch (error) { setMessage(error.message) }
-    finally { setSourceLoading(false) }
-  }, [])
-  useEffect(() => { if (view === 'manage' && user && !demo) loadSources() }, [view, user, demo, loadSources])
-  const generateQr = async () => {
-    setView('login'); setMessage(''); setQr(null); setQrStatus('waiting'); setBusy('qr')
-    try { setQr(await api('/auth/qr', { method: 'POST' })) } catch (error) { setMessage(error.message) }
-    finally { setBusy('') }
-  }
-  const qrExpired = qrStatus === 'expired'
-  useEffect(() => {
-    if (view !== 'login' || !qr || qrExpired) return
-    let cancelled = false, timer
-    const poll = async () => {
-      try {
-        const result = await api('/auth/qr/status')
-        if (cancelled) return
-        if (result.status === 'success') {
-          player.stop(); setDemo(false); setUser(result.user)
-          const session = await api('/session')
-          if (cancelled) return
-          setLibrary(session.library); setMessage(''); setView('manage'); return
-        }
-        setQrStatus(result.status)
-        if (result.status === 'expired') return
-      } catch (error) { if (!cancelled) setMessage(error.message) }
-      if (!cancelled) timer = setTimeout(poll, 2500)
-    }
-    timer = setTimeout(poll, 2500)
-    return () => { cancelled = true; clearTimeout(timer) }
-  }, [qr, view, qrExpired, player.stop])
-  const accountLogin = async () => {
-    if (!canAccountLogin) return generateQr()
-    setView('login'); setMessage(''); setBusy('account')
-    try {
-      const result = await loginWithAccount()
-      if (result.cancelled) { setMessage('登录已取消，可继续扫码登录。'); return }
-      await bootstrap(); setDemo(false); player.stop(); setView('manage')
-    } catch (error) { setMessage(error.message) }
-    finally { setBusy('') }
-  }
+  }, [loggedIn, demo, autoSync, library.length, sync])
   const toggleSource = async (source) => {
     if (busy || syncLock.current) return
     setBusy(source.id); setMessage('')
     try {
       if (library.some((item) => item.id === source.id)) {
         await api(`/library/${encodeURIComponent(source.id)}`, { method: 'DELETE' })
-        const next = library.filter((item) => item.id !== source.id); setLibrary(next)
+        const next = state.current.library.filter((item) => item.id !== source.id); setLibrary(next)
         if (collection?.id === source.id) { player.stop(); setSelection({ collectionId: next[0]?.id || null, trackId: next[0]?.tracks[0]?.id || null }) }
       } else {
         const result = await api('/library', { method: 'POST', body: source })
@@ -206,19 +229,8 @@ function App() {
     } catch (error) { setMessage(error.message) }
     finally { setBusy('') }
   }
-  function startDemo() { player.stop(); setDemo(true); setLibrary(demoLibrary); setSelection({ collectionId: demoLibrary[0].id, trackId: demoLibrary[0].tracks[2].id }); setView(null); setMessage('') }
-  async function logout() {
-    setBusy('logout')
-    try {
-      if (user && !demo) await api('/auth/logout', { method: 'POST' })
-      if (!demo) await window.conova?.clearLogin?.()
-      player.stop(); setDemo(false); setQr(null); setMessage('')
-      if (user && demo) await bootstrap()
-      else { setLibrary([]); setUser(null); setView('welcome') }
-    } catch (error) { setMessage(error.message) }
-    finally { setBusy('') }
-  }
-  const vm = { view, openView, setView, library, collection, collectionIndex, track, trackIndex, changeCollection, user, demo, ready, busy, message, setMessage, mode, setMode, qr, qrStatus, generateQr, accountLogin, startDemo, logout, sources, sourceTab, setSourceTab, sourceLoading, loadSources, toggleSource, autoSync, setAutoSync, sync, select, player, rowPositions, advance, bootstrap }
+  const vm = { ...account, view, openView, library, collection, collectionIndex, track, trackIndex, changeCollection,
+    demo, ready, busy, message, mode, setMode, toggleSource, autoSync, setAutoSync, sync, select, player, rowPositions, advance }
 
   return <MusicCanvas scene={scene} sceneSize={sceneSize} vm={vm} />
 }

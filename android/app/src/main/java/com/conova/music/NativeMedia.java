@@ -24,10 +24,10 @@ final class NativeMedia {
     private static final Map<String, Ticket> tickets = new ConcurrentHashMap<>();
     private static final class Ticket {
         final List<String> urls;
-        final String cookie;
+        final String cookie, provider;
         volatile String preferred;
         final long expires = System.currentTimeMillis() + 2 * 3600000L;
-        Ticket(List<String> urls, String cookie) { this.urls = urls; this.preferred = urls.get(0); this.cookie = cookie; }
+        Ticket(List<String> urls, String cookie, String provider) { this.provider = provider; this.urls = urls; this.preferred = urls.get(0); this.cookie = cookie; }
     }
 
     static String register(String url, String cookie) throws IOException {
@@ -35,6 +35,10 @@ final class NativeMedia {
     }
 
     static String register(String url, String cookie, List<String> backups) throws IOException {
+        return register(url, cookie, backups, "bilibili");
+    }
+
+    static String register(String url, String cookie, List<String> backups, String provider) throws IOException {
         LinkedHashSet<String> urls = new LinkedHashSet<>();
         if (NativeNetwork.allowed(url, "audio")) urls.add(url);
         for (String backup : backups) if (NativeNetwork.allowed(backup, "audio")) urls.add(backup);
@@ -47,11 +51,17 @@ final class NativeMedia {
             if (oldest != null) tickets.remove(oldest);
         }
         String id = UUID.randomUUID().toString();
-        tickets.put(id, new Ticket(new ArrayList<>(urls), cookie));
+        tickets.put(id, new Ticket(new ArrayList<>(urls), cookie, provider));
         return "/__conova/audio/" + id;
     }
 
     static void clear() { tickets.clear(); }
+
+    static void clear(String provider) {
+        for (Map.Entry<String, Ticket> entry : tickets.entrySet()) {
+            if (entry.getValue().provider.equals(provider)) tickets.remove(entry.getKey());
+        }
+    }
 
     static WebResourceResponse intercept(WebResourceRequest request) {
         return intercept(request, NativeNetwork::open);

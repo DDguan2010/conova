@@ -131,20 +131,20 @@ test('phone swipes switch songs and albums with no text or chrome', async ({ pag
   await page.screenshot({ path: '.artifacts/minimal-player-phone.png' })
   await holdCover(page)
   await page.getByRole('button', { name: '管理专辑', exact: true }).click()
-  await expect(page.getByRole('button', { name: '扫码登录', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Bilibili', exact: true })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight)).toBe(true)
 })
 
 test('first entry contains only login choices, QR errors stay in the center', async ({ page }) => {
   await page.route('**/api/auth/qr', (route) => route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'B 站暂时无法连接。' }) }))
   await page.goto('/')
-  await expect(page.locator('main')).toHaveText('扫码登录')
+  await expect(page.locator('.account-option')).toHaveText(['Bilibili', '汽水音乐', '网易云音乐', 'QQ 音乐'])
   await page.waitForTimeout(700)
   await page.screenshot({ path: '.artifacts/minimal-welcome.png' })
-  await page.getByRole('button', { name: '扫码登录' }).click()
+  await page.getByRole('button', { name: 'Bilibili' }).click()
   await expect(page.getByRole('status')).toHaveText('B 站暂时无法连接。')
   await page.getByRole('button', { name: '返回', exact: true }).click()
-  await expect(page.locator('main')).toHaveText('扫码登录')
+  await expect(page.locator('.account-option')).toHaveText(['Bilibili', '汽水音乐', '网易云音乐', 'QQ 音乐'])
 })
 
 test('rapid swipe reversal and returning mid-scatter preserve continuous tile motion', async ({ page }) => {

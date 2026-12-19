@@ -32,7 +32,8 @@ export function scatterPosition(tile, width, height, size) {
   const alongJitter = (random() - .5) * size * 1.25
   const depth = random()
   if (Math.abs(nx) > Math.abs(ny)) {
-    const x = Math.sign(nx || 1) * (width / 2 + size * (compact ? .16 + depth * .27 : -.13 + depth * .52))
+    const inset = compact ? Math.min(43, size * (.34 - depth * .27)) : Math.min((width - 580) / 2, size * (.63 - depth * .52))
+    const x = Math.sign(nx || 1) * (width / 2 + size / 2 - inset)
     const y = Math.max(-height / 2 - size * .1, Math.min(height / 2 + size * .1, tile.y * size + alongJitter))
     return { x, y }
   }

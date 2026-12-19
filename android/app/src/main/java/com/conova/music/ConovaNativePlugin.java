@@ -2,7 +2,6 @@ package com.conova.music;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.webkit.CookieManager;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -42,7 +41,7 @@ public class ConovaNativePlugin extends Plugin {
             HttpURLConnection connection = null;
             try {
                 JSObject headers = call.getObject("headers", new JSObject());
-                connection = NativeNetwork.open(call.getString("url"), "api", headers.optString("Cookie", ""), null, false);
+                connection = NativeNetwork.connect(call.getString("url"), "api", headers.optString("Cookie", ""), null, false, call.getString("body"), headers.optString("Content-Type", ""));
                 int status = connection.getResponseCode();
                 String data = NativeNetwork.read(status >= 400 ? connection.getErrorStream() : connection.getInputStream());
                 JSArray cookies = new JSArray();
@@ -50,7 +49,7 @@ public class ConovaNativePlugin extends Plugin {
                     if ("set-cookie".equalsIgnoreCase(entry.getKey())) for (String cookie : entry.getValue()) cookies.put(cookie);
                 }
                 call.resolve(new JSObject().put("status", status).put("data", data).put("setCookies", cookies));
-            } catch (Exception error) { call.reject("暂时无法连接 B 站，请检查网络后重试。"); }
+            } catch (Exception error) { call.reject("暂时无法连接音乐平台，请检查网络后重试。"); }
             finally { if (connection != null) connection.disconnect(); }
         });
     }
@@ -76,7 +75,7 @@ public class ConovaNativePlugin extends Plugin {
             JSArray values = call.getArray("backups", new JSArray());
             List<String> backups = new ArrayList<>();
             for (int index = 0; index < values.length(); index++) if (values.opt(index) instanceof String) backups.add(values.getString(index));
-            String path = NativeMedia.register(call.getString("url"), call.getString("cookie", ""), backups);
+            String path = NativeMedia.register(call.getString("url"), "", backups, call.getString("provider", "bilibili"));
             call.resolve(new JSObject().put("url", path));
         }
         catch (Exception error) { call.reject("音频地址无效。"); }
@@ -87,13 +86,17 @@ public class ConovaNativePlugin extends Plugin {
         call.resolve();
     }
 
-    @PluginMethod public void clearMedia(PluginCall call) { NativeMedia.clear(); ConovaPlaybackService.stop(getContext()); call.resolve(); }
+    @PluginMethod public void clearMedia(PluginCall call) {
+        NativeMedia.clear(call.getString("provider", "bilibili"));
+        if (call.getBoolean("stop", true)) ConovaPlaybackService.stop(getContext());
+        call.resolve();
+    }
 
     @PluginMethod public void login(PluginCall call) {
         getActivity().runOnUiThread(() -> {
             if (loggingIn) { call.resolve(new JSObject().put("cancelled", true)); return; }
             loggingIn = true;
-            startActivityForResult(call, new Intent(getContext(), BiliLoginActivity.class), "loginResult");
+            startActivityForResult(call, new Intent(getContext(), MusicLoginActivity.class).putExtra("provider", call.getString("provider", "bilibili")), "loginResult");
         });
     }
 
@@ -105,7 +108,7 @@ public class ConovaNativePlugin extends Plugin {
     }
 
     @PluginMethod public void clearLogin(PluginCall call) {
-        getActivity().runOnUiThread(() -> CookieManager.getInstance().removeAllCookies((removed) -> { CookieManager.getInstance().flush(); call.resolve(); }));
+        getActivity().runOnUiThread(() -> MusicLoginActivity.clearBrowser(call.getString("provider", "bilibili"), call::resolve));
     }
 
     @Override protected void handleOnDestroy() { if (instance == this) instance = null; executor.shutdownNow(); NativeMedia.clear(); }

@@ -129,7 +129,7 @@ public class StandaloneAndroidTest {
     @Test public void installedAppStartsWithLoginChoicesAndNoServerConfiguration() throws Exception {
         new NativeStateStore(context).write("{\"library\":[]}");
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            waitFor(scenario, "Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='账号登录') && Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='扫码登录')");
+            waitFor(scenario, "['Bilibili','汽水音乐','网易云音乐','QQ 音乐'].every(name=>Array.from(document.querySelectorAll('.account-option')).some(b=>b.textContent===name))");
             assertEquals("\"android\"", evaluate(scenario, "window.Capacitor.getPlatform()"));
             assertEquals("false", evaluate(scenario, "document.body.innerText.includes('服务地址') || !!document.querySelector('input[type=url]')"));
             evaluate(scenario, "window.__nativeState=null;window.Capacitor.Plugins.ConovaNative.readState().then(r=>window.__nativeState=r.value);true");

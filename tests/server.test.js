@@ -50,6 +50,30 @@ test('proxy rejects arbitrary image hosts without fetching them', async (t) => {
   const ctx = await setup(t, async () => { calls++; throw new Error('must not be called') })
   assert.equal((await ctx.request('/image?url=https://127.0.0.1/secret')).status, 400); assert.equal(calls, 0)
 })
+
+test('desktop audio stays playable after signing out of a different provider and only that provider loses access', async t => {
+  const ctx = await setup(t, async (url, options) => {
+    const host = new URL(url).hostname
+    if (host === 'music.163.com') {
+      assert.equal(options.headers.Cookie, 'MUSIC_U=account-only')
+      return Response.json({ code: 200, data: [{ url: 'https://media.example/music' }] })
+    }
+    assert.equal(host, 'media.example')
+    assert.equal(options.headers.Cookie, undefined)
+    assert.equal(options.headers.Referer, 'https://music.163.com/')
+    return new Response('audio', { headers: { 'Content-Type': 'audio/mpeg' } })
+  })
+  ctx.session.user = { mid: 1 }
+  ctx.session.music = { netease: { user: { mid: '9' }, cookie: 'MUSIC_U=account-only' } }
+  ctx.session.library = [{ id: 'netease:playlist:1', provider: 'netease', tracks: [{ id: 'netease:12', remoteId: '12', duration: 60 }] }]
+  const stream = await (await ctx.request('/track/netease%3A12')).json()
+  assert.match(stream.url, /^\/api\/audio\//)
+  assert.doesNotMatch(await (await ctx.request('/session')).text(), /account-only|MUSIC_U/)
+  await ctx.request('/auth/logout', { method: 'POST' })
+  assert.equal(await (await fetch(ctx.base + stream.url)).text(), 'audio')
+  await ctx.request('/auth/logout?provider=netease', { method: 'POST' })
+  assert.equal((await fetch(ctx.base + stream.url)).status, 410)
+})
 test('audio tickets hide upstream URLs and preserve byte ranges and revoke on logout', async (t) => {
   const ctx = await setup(t, async (url, options) => {
     const parsed = new URL(url)

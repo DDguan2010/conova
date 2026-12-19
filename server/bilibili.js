@@ -177,6 +177,6 @@ export function normalizeMediaUrl(value) {
 export function isImageHost(url) {
   try {
     const parsed = new URL(url)
-    return parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.port && ['hdslb.com', 'biliimg.com'].some((host) => parsed.hostname.endsWith(`.${host}`))
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.port && ['hdslb.com', 'biliimg.com', 'douyinpic.com', 'byteimg.com', 'douyin.com', 'qishui.com', 'music.126.net', 'gtimg.cn', 'gtimg.com'].some((host) => parsed.hostname.endsWith(`.${host}`))
   } catch { return false }
 }
