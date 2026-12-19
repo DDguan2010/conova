@@ -22,7 +22,7 @@ function sourceFor(body, provider) {
 
 // One instance per local session. Login attempts use separate, short-lived
 // cookie jars, so a cancelled scan cannot replace an existing account.
-export function createService({ session, save, fetcher, media, clearLogin, qrImage, now = Date.now, publicBili = false }) {
+export function createService({ session, save, fetcher, media, clearLogin, qrImage, openQishui, now = Date.now, publicBili = false }) {
   const pending = new Map(), versions = new Map(), qr = new Map()
   const user = id => id === 'bilibili' ? session.user : session.music?.[id]?.user
   const version = id => versions.get(id) || 0
@@ -40,14 +40,17 @@ export function createService({ session, save, fetcher, media, clearLogin, qrIma
     for (const id of Object.keys(platforms)) if (user(id)) accounts[id] = user(id)
     return structuredClone({ user: session.user || null, ...(Object.keys(accounts).length && { accounts }), library: session.library })
   }
-  async function connect(id, account, profile) {
+  async function connect(id, account, profile, attempt) {
     if (!profile) throw new BiliError('登录尚未完成。', 401)
     if (user(id) && String(user(id).mid) !== String(profile.mid)) {
-      session.library = session.library.filter(row => providerOf(row) !== id)
+      const epoch = version(id)
       await media.clear(id)
+      check(id, epoch)
+      if (attempt && qr.get(id) !== attempt) return { status: 'cancelled' }
+      session.library = session.library.filter(row => providerOf(row) !== id)
     }
     versions.set(id, version(id) + 1)
-    qr.delete(id)
+    discardQr(id)
     if (id === 'bilibili') {
       session.user = profile
       session.biliCookie = account.biliCookie
@@ -71,25 +74,78 @@ export function createService({ session, save, fetcher, media, clearLogin, qrIma
     return { ok: true, user: profile }
   }
 
+  function discardQr(id, active = qr.get(id)) {
+    if (!active || qr.get(id) !== active) return
+    qr.delete(id)
+    active.api.browser?.close()
+  }
+
   async function generate(id) {
     if (id === 'qq') throw new BiliError('请在客户端使用 QQ 音乐登录。', 400)
     if (now() - qr.get(id)?.created < 3000) throw new BiliError('请稍等片刻再刷新二维码。', 429)
+    discardQr(id)
     const account = {}, api = client(id, account)
-    const attempt = { api, account, created: now() }
+    const attempt = { api, account, created: now(), key: crypto.randomUUID(), delay: id === 'qishui' ? 3500 : 2500 }
     qr.set(id, attempt)
-    const data = await api.qr()
-    attempt.expiresAt = data.expiresAt
-    return { ...data, image: data.image || await qrImage(data.url) }
+    try {
+      if (id === 'qishui' && openQishui) {
+        try { await api.openBrowser(openQishui) }
+        catch { throw new BiliError('无法启动汽水音乐登录，请稍后重试。') }
+        if (qr.get(id) !== attempt) { api.browser.close(); throw changed() }
+      }
+      const data = await api.qr()
+      const image = data.image || await qrImage(data.url)
+      if (qr.get(id) !== attempt) throw changed()
+      attempt.expiresAt = now() + Math.max(data.expiresAt - Date.now(), 0)
+      return { image, scanner: data.scanner, expiresAt: attempt.expiresAt, attempt: attempt.key, retryAfter: attempt.delay }
+    } catch (error) {
+      discardQr(id, attempt)
+      throw error
+    }
   }
 
-  async function poll(id) {
+  async function poll(id, key) {
     const active = qr.get(id)
-    if (!active || active.expiresAt < now()) return { status: 'expired' }
-    if (now() - active.pollTime < 1500) throw new BiliError('扫码检查过于频繁。', 429)
-    active.pollTime = now()
-    const result = await active.api.poll()
-    if (qr.get(id) !== active) throw changed()
-    if (result.status === 'success') return connect(id, active.account, result.user)
+    if (!active || (key && active.key !== key)) return { status: 'cancelled' }
+    if (active.inFlight) return active.inFlight
+    if (!active.expiresAt) return { status: 'waiting', retryAfter: active.delay }
+    if (active.expiresAt <= now()) {
+      discardQr(id, active)
+      return { status: 'expired' }
+    }
+    if (active.nextPoll > now()) return { ...active.last, retryAfter: active.nextPoll - now() }
+    active.inFlight = checkQr(id, active)
+    try { return await active.inFlight } finally { active.inFlight = null }
+  }
+
+  async function checkQr(id, active) {
+    let result
+    try {
+      result = await active.api.poll()
+      active.failures = 0
+    } catch (error) {
+      if (qr.get(id) !== active) return { status: 'cancelled' }
+      active.failures = (active.failures || 0) + 1
+      const confirmed = active.api.confirmed
+      const message = confirmed ? '正在重新验证账号' : error instanceof BiliError ? error.message : '暂时无法确认扫码状态。'
+      if (active.failures >= 4 && error.status !== 429) {
+        result = { status: 'failed', message: confirmed ? '账号验证失败，请重新登录。' : message }
+      } else {
+        result = { status: confirmed ? 'confirming' : active.last?.status || 'waiting',
+          message, retryAfter: Math.min(30000, 3000 * 2 ** active.failures) }
+      }
+    }
+    if (qr.get(id) !== active) return { status: 'cancelled' }
+    if (result.status === 'success') return connect(id, active.account, result.user, active)
+    if (['expired', 'cancelled', 'failed'].includes(result.status)) {
+      discardQr(id, active)
+      return result
+    }
+    if (result.status === 'waiting' && active.last?.status === 'scanned') result.status = 'scanned'
+    if (['verify', 'confirming'].includes(result.status)) active.expiresAt = active.created + 600000
+    result.retryAfter ||= active.delay
+    active.last = result
+    active.nextPoll = now() + result.retryAfter
     return result
   }
 
@@ -158,11 +214,15 @@ export function createService({ session, save, fetcher, media, clearLogin, qrIma
     if (typeof id !== 'string' || !Object.hasOwn(platforms, id)) throw new BiliError('无效的音乐平台。', 400)
     if (pathname === '/session' && method === 'GET') return snapshot()
     if (pathname === '/auth/qr' && method === 'POST') return generate(id)
-    if (pathname === '/auth/qr/status' && method === 'GET') return poll(id)
-    if (pathname === '/auth/qr' && method === 'DELETE') { qr.delete(id); return { ok: true } }
+    if (pathname === '/auth/qr/status' && method === 'GET') return poll(id, searchParams.get('attempt'))
+    if (pathname === '/auth/qr' && method === 'DELETE') {
+      const key = searchParams.get('attempt')
+      if (!key || qr.get(id)?.key === key) discardQr(id)
+      return { ok: true }
+    }
     if (pathname === '/auth/logout' && method === 'POST') {
       versions.set(id, version(id) + 1)
-      qr.delete(id)
+      discardQr(id)
       if (id === 'bilibili') { delete session.user; delete session.biliCookie; delete session.qrKey }
       else if (session.music) delete session.music[id]
       session.library = session.library.filter(item => providerOf(item) !== id)

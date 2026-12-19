@@ -8,6 +8,12 @@ export function CenterView({ vm: v }) {
   const back = (target) => <button className="text-option back" onClick={() => v.openView(target)}>返回</button>
   const name = platforms[v.platform].name
   const bili = v.platform === 'bilibili'
+  const inactive = ['expired', 'cancelled', 'failed'].includes(v.qrStatus)
+  const qrHint = {
+    scanned: '请在手机上确认', expired: '二维码已过期', cancelled: '已取消登录',
+    verify: canAccountLogin ? '请完成汽水音乐安全验证' : '请在汽水音乐客户端完成验证',
+    confirming: '正在验证账号', failed: '登录未完成'
+  }[v.qrStatus]
   const hasLibrary = v.library.some(row => row.tracks.length)
   const accountList = (status = false) => Object.entries(platforms).map(([id, platform]) => {
     const profile = v.accounts[id]
@@ -21,12 +27,12 @@ export function CenterView({ vm: v }) {
 
     {v.view === 'login' && <>
       {v.platform !== 'qq' && v.busy !== 'account' && <>
-        {(v.qr || v.busy === 'qr') && <div className={`qr-code ${v.qrStatus === 'expired' ? 'expired' : ''}`}>
+        {(v.qr || v.busy === 'qr') && <div className={`qr-code ${inactive ? 'expired' : ''}`}>
           {v.qr ? <img src={v.qr.image} alt={name + '登录二维码'} /> : <span className="loading-square" aria-label="正在获取二维码" />}
-          {v.qrStatus === 'expired' && <button className="qr-refresh" onClick={() => v.generateQr()}>重新获取</button>}
+          {inactive && <button className="qr-refresh" onClick={() => v.generateQr()}>重新获取</button>}
         </div>}
-        {v.qr && <p className="qr-state">{v.qrStatus === 'scanned' ? '请在手机上确认' : v.qrStatus === 'expired' ? '二维码已过期' : (v.qr.scanner || name) + ' 扫码登录'}</p>}
-        <button className="text-option" onClick={() => v.generateQr()} disabled={!!v.busy}>刷新二维码</button>
+        {v.qr && <p className="qr-state" role="status">{v.message || qrHint || (v.qr.scanner || name) + ' 扫码登录'}</p>}
+        {!inactive && <button className="text-option" onClick={() => v.generateQr()} disabled={!!v.busy}>刷新二维码</button>}
       </>}
       {canAccountLogin && v.platform !== 'qishui' && <button className="text-option" onClick={() => v.accountLogin()} disabled={!!v.busy}>账号登录</button>}
       <button className="text-option back" disabled={v.busy === 'account'} onClick={() => v.cancelLogin()}>返回</button>
@@ -95,6 +101,6 @@ export function CenterView({ vm: v }) {
       <div className="text-menu"><button className="text-option" onClick={() => { v.openView(null); v.player.load(v.track, true) }} disabled={!v.track}>重试</button><button className="text-option" onClick={() => v.advance(1, { autoplay: true })}>下一首</button>{back(v.library.length ? null : 'welcome')}</div>
     </>}
 
-    {v.message && v.view !== 'error' && <p className="inline-message" role="status">{v.message}</p>}
+    {v.message && v.view !== 'error' && !(v.view === 'login' && v.qr) && <p className="inline-message" role="status">{v.message}</p>}
   </section>
 }

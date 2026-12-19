@@ -10,6 +10,14 @@ const updateMedia = (options) => {
   return bridge.updateMedia(options)
 }
 const service = createLocalService({
+  openQishui: async () => {
+    const { id } = await bridge.openQishui()
+    if (!id) throw new Error('汽水音乐登录已取消。')
+    return {
+      request: input => bridge.qishuiRequest({ id, input }),
+      close: () => bridge.closeQishui({ id }).catch(() => {}),
+    }
+  },
   storage: {
     read: async () => { const { value } = await bridge.readState(); return value ? JSON.parse(value) : null },
     write: async (value) => { await bridge.writeState({ value }) },

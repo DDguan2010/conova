@@ -1,6 +1,6 @@
 import { createService } from '../server/service.js'
 
-export function createLocalService({ storage, fetcher, media, login, clearLogin, qrImage, now }) {
+export function createLocalService({ storage, fetcher, media, login, clearLogin, qrImage, openQishui, now }) {
   const session = { library: [] }
   const ready = storage.read().then(saved => {
     session.biliCookie = saved?.biliCookie || ''
@@ -14,7 +14,7 @@ export function createLocalService({ storage, fetcher, media, login, clearLogin,
     writes = writes.catch(() => {}).then(() => storage.write(snapshot))
     return writes
   }
-  const service = createService({ session, save, fetcher, media, clearLogin, qrImage, now })
+  const service = createService({ session, save, fetcher, media, clearLogin, qrImage, openQishui, now })
   return {
     async request(path, options) { await ready; return service.request(path, options) },
     async accountLogin(provider = 'bilibili') {

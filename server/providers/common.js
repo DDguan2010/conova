@@ -43,11 +43,17 @@ export class MusicProvider {
 
   async request(address, params = {}, options = {}) {
     const url = new URL(address)
-    url.search = new URLSearchParams(params)
+    if (options.exchange) {
+      // Only the Qishui login callback needs its original query and a
+      // non-JSON response. Never follow Location with an account cookie.
+      if (this.id !== 'qishui' || url.origin !== 'https://api.qishui.com' || url.username || url.password)
+        throw new BiliError('汽水音乐登录回调地址无效。')
+    } else url.search = new URLSearchParams(params)
     const headers = { Referer: platforms[this.id].referer, 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/132.0.0.0 Safari/537.36' }
+    if (options.passport) Object.assign(headers, options.passport)
     const cookie = options.anonymous ? '' : this.account.cookie
     if (cookie) headers.Cookie = cookie
-    const init = { headers, redirect: 'error', signal: AbortSignal.timeout(18000) }
+    const init = { headers, redirect: options.exchange ? 'manual' : 'error', signal: AbortSignal.timeout(18000) }
     if (options.form || options.json) {
       init.method = 'POST'
       init.body = options.form ? new URLSearchParams(options.form).toString() : JSON.stringify(options.json)
@@ -56,8 +62,12 @@ export class MusicProvider {
     try {
       const response = await this.fetcher(url, init)
       if (response.status === 401) this.expired()
-      if (!response.ok) throw new BiliError(this.name + ' 暂时无法访问（' + response.status + '）。')
+      if (response.status === 429) throw new BiliError(this.name + ' 请求过于频繁，请稍后重试。', 429)
+      if (!response.ok && !(options.exchange && [301, 302, 303, 307, 308].includes(response.status)))
+        throw new BiliError(this.name + ' 暂时无法访问（' + response.status + '）。')
       if (options.cookies) this.account.cookie = mergeCookies(this.account.cookie || '', response.headers.getSetCookie())
+      if (options.exchange) { await response.body?.cancel(); return }
+      if (options.passport) this.serverTime = Date.parse(response.headers.get?.('date'))
       const data = await response.json()
       if (!data || typeof data !== 'object') throw new Error()
       return data
@@ -65,6 +75,11 @@ export class MusicProvider {
       if (error instanceof BiliError) throw error
       throw new BiliError('无法读取' + this.name + '，请稍后重试。')
     }
+  }
+
+  async completeLogin() {
+    this.confirmed = true
+    return { status: 'success', user: await this.user() }
   }
 
   batch(items, previous) {

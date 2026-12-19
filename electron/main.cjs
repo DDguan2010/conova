@@ -3,6 +3,8 @@ const { join } = require('node:path')
 const { randomBytes } = require('node:crypto')
 const { pathToFileURL } = require('node:url')
 
+const { openQishui } = require('./qishui.cjs')
+
 let mainWindow, server, origin, loginWindow
 const bridgeToken = randomBytes(32).toString('hex')
 if (!app.requestSingleInstanceLock()) app.quit()
@@ -13,7 +15,7 @@ const validateSender = (event) => { if (!mainWindow || event.sender !== mainWind
 
 async function start() {
   const { createApp } = await import(pathToFileURL(join(__dirname, '../server/app.js')).href)
-  const { app: service } = await createApp({ dataDir: join(app.getPath('userData'), 'data'), desktopToken: bridgeToken })
+  const { app: service } = await createApp({ dataDir: join(app.getPath('userData'), 'data'), desktopToken: bridgeToken, openQishui: () => openQishui(mainWindow) })
   server = await new Promise((resolve, reject) => { const listener = service.listen(0, '127.0.0.1', () => resolve(listener)); listener.on('error', reject) })
   origin = `http://127.0.0.1:${server.address().port}`
   mainWindow = new BrowserWindow({ width: 1440, height: 940, minWidth: 370, minHeight: 680, backgroundColor: '#000000', title: 'Conova', icon: join(__dirname, '../build/icon.png'), autoHideMenuBar: true, webPreferences: { preload: join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true } })
@@ -54,6 +56,7 @@ ipcMain.handle('conova:login', async (event, provider = 'bilibili') => {
       try {
         const cookies = await loginSession.cookies.get({ url: config.origin })
         if (!cookies.some((cookie) => config.keys.includes(cookie.name) && cookie.value)) return
+        if (provider === 'qq' && !cookies.some(cookie => ['wxuin', 'uin', 'qqmusic_uin'].includes(cookie.name) && /^o?0*[1-9]\d*$/.test(cookie.value))) return
         const appCookies = await mainWindow.webContents.session.cookies.get({ url: origin, name: 'conova_session' })
         if (completed) return
         const response = await fetch(`${origin}/api/auth/desktop`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: appCookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ') }, body: JSON.stringify({ provider, cookies: cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; '), bridgeToken }) })

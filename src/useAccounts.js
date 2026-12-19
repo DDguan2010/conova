@@ -4,6 +4,7 @@ import { providerOf } from '../server/platforms'
 
 const blank = { owned: [], followed: [] }
 const path = (url, id) => id === 'bilibili' ? url : url + '?provider=' + id
+const qrPath = (url, id, qr) => path(url, id) + (qr?.attempt ? (id === 'bilibili' ? '?' : '&') + 'attempt=' + encodeURIComponent(qr.attempt) : '')
 
 export function useAccounts({ view, openView, demo, setDemo, setLibrary, setSelection, state, setMessage, setBusy }) {
   const [accounts, setAccounts] = useState({})
@@ -96,6 +97,7 @@ export function useAccounts({ view, openView, demo, setDemo, setLibrary, setSele
       if (version !== attempt.current) return
       const result = await api(path('/auth/qr', id), { method: 'POST' })
       if (version === attempt.current) setQr(result)
+      else if (result.attempt) api(qrPath('/auth/qr', id, result), { method: 'DELETE' }).catch(() => {})
     } catch (error) { if (version === attempt.current) setMessage(error.message) }
     finally { if (version === attempt.current) setBusy('') }
   }
@@ -103,23 +105,32 @@ export function useAccounts({ view, openView, demo, setDemo, setLibrary, setSele
   useEffect(() => {
     if (view !== 'login' || !qr) return
     const version = attempt.current
-    let cancelled = false, timer
+    let cancelled = false, timer, failures = 0, confirmed = false
     async function poll() {
+      let delay = qr.retryAfter || 2500
       try {
-        const result = await api(path('/auth/qr/status', platform))
+        const result = confirmed ? { status: 'success' } : await api(qrPath('/auth/qr/status', platform, qr))
         if (cancelled || version !== attempt.current) return
-        if (result.status === 'success') { await finish(platform, version); return }
+        if (result.status === 'success') {
+          confirmed = true
+          setQrStatus('confirming')
+          await finish(platform, version)
+          return
+        }
+        failures = 0
         setQrStatus(result.status)
-        setMessage('')
-        if (result.status === 'expired') return
+        setMessage(result.message || '')
+        if (['expired', 'cancelled', 'failed'].includes(result.status)) return
+        delay = result.retryAfter || delay
       } catch (error) {
         if (cancelled || version !== attempt.current) return
         setMessage(error.message)
-        if (Date.now() >= qr.expiresAt) { setQrStatus('expired'); return }
+        if (++failures >= 4) { setQrStatus('failed'); return }
+        delay = Math.min(30000, delay * 2 ** failures)
       }
-      if (!cancelled) timer = setTimeout(poll, 2500)
+      if (!cancelled) timer = setTimeout(poll, delay)
     }
-    timer = setTimeout(poll, 2000)
+    timer = setTimeout(poll, qr.retryAfter || 2000)
     return () => { cancelled = true; clearTimeout(timer) }
   }, [view, platform, qr, finish, setMessage])
 
@@ -127,13 +138,14 @@ export function useAccounts({ view, openView, demo, setDemo, setLibrary, setSele
     attempt.current++
     setBusy('')
     setQr(null)
-    if (id !== 'qq') api(path('/auth/qr', id), { method: 'DELETE' }).catch(() => {})
+    if (id !== 'qq') api(qrPath('/auth/qr', id, qr), { method: 'DELETE' }).catch(() => {})
     if (!accounts[id]) choosePlatform(Object.keys(accounts)[0] || 'bilibili')
     openView(returnTo.current)
   }
 
   async function accountLogin(id = platform) {
     const version = ++attempt.current
+    if (qr) api(qrPath('/auth/qr', id, qr), { method: 'DELETE' }).catch(() => {})
     setBusy('account')
     setQr(null)
     openView('login')

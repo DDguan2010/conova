@@ -14,7 +14,7 @@ import { audioRange } from './media.js'
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-export async function createApp({ dataDir = resolve(projectRoot, '.data'), fetcher = fetch, extraOrigins = [], desktopToken } = {}) {
+export async function createApp({ dataDir = resolve(projectRoot, '.data'), fetcher = fetch, extraOrigins = [], desktopToken, openQishui } = {}) {
   const store = await new SessionStore(dataDir).init()
   const app = express()
   const tickets = new Map()
@@ -61,7 +61,7 @@ export async function createApp({ dataDir = resolve(projectRoot, '.data'), fetch
         }
       }
       services.set(session, createService({
-        session, save: () => store.save(), fetcher, media, publicBili: true,
+        session, save: () => store.save(), fetcher, media, openQishui, publicBili: true,
         qrImage: url => QRCode.toDataURL(url, { width: 240, margin: 1, errorCorrectionLevel: 'M' })
       }))
     }

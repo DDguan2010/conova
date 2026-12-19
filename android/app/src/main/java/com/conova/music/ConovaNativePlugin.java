@@ -23,6 +23,7 @@ public class ConovaNativePlugin extends Plugin {
     private final ExecutorService executor = Executors.newFixedThreadPool(4);
     private NativeStateStore store;
     private boolean loggingIn;
+    private QishuiLogin qishui;
 
     @Override public void load() { instance = this; store = new NativeStateStore(getContext()); }
 
@@ -51,6 +52,35 @@ public class ConovaNativePlugin extends Plugin {
                 call.resolve(new JSObject().put("status", status).put("data", data).put("setCookies", cookies));
             } catch (Exception error) { call.reject("暂时无法连接音乐平台，请检查网络后重试。"); }
             finally { if (connection != null) connection.disconnect(); }
+        });
+    }
+
+    @PluginMethod public void openQishui(PluginCall call) {
+        executor.execute(() -> {
+            try {
+                String source = NativeNetwork.read(getContext().getAssets().open("public/qishui-passport.js"));
+                getActivity().runOnUiThread(() -> {
+                    if (qishui != null) qishui.close();
+                    try {
+                        qishui = new QishuiLogin(getActivity());
+                        qishui.start(call, source);
+                    } catch (Exception error) { call.reject("无法启动汽水音乐登录。"); }
+                });
+            } catch (Exception error) { call.reject("无法加载汽水音乐组件。"); }
+        });
+    }
+
+    @PluginMethod public void qishuiRequest(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            if (qishui != null && qishui.matches(call)) qishui.request(call);
+            else QishuiLogin.cancel(call);
+        });
+    }
+
+    @PluginMethod public void closeQishui(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            if (qishui != null && qishui.matches(call)) { qishui.close(); qishui = null; }
+            call.resolve();
         });
     }
 
@@ -111,5 +141,10 @@ public class ConovaNativePlugin extends Plugin {
         getActivity().runOnUiThread(() -> MusicLoginActivity.clearBrowser(call.getString("provider", "bilibili"), call::resolve));
     }
 
-    @Override protected void handleOnDestroy() { if (instance == this) instance = null; executor.shutdownNow(); NativeMedia.clear(); }
+    @Override protected void handleOnDestroy() {
+        if (qishui != null) qishui.close();
+        if (instance == this) instance = null;
+        executor.shutdownNow();
+        NativeMedia.clear();
+    }
 }

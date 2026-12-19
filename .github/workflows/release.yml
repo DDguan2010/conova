@@ -8,6 +8,10 @@ on:
         description: '版本号，例如 0.1.0（可带 v 前缀）'
         required: true
         type: string
+      rebuild:
+        description: '仅重新构建已有正式版本的 APK 和 EXE，不修改 Release'
+        type: boolean
+        default: false
 
 # Reuse the repository signing identity for every Android release.
 permissions:
@@ -58,14 +62,21 @@ jobs:
           done
           exit "$missing"
 
-      - name: Reject an existing version
+      - name: Check release and tag
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          REBUILD: ${{ inputs.rebuild }}
         with:
           script: |
             const { owner, repo } = context.repo
             const tag = process.env.RELEASE_TAG
+            if (process.env.REBUILD === 'true') {
+              await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` })
+              const { data: release } = await github.rest.repos.getReleaseByTag({ owner, repo, tag })
+              if (release.draft || release.prerelease) core.setFailed('Rebuild requires a published stable release.')
+              return
+            }
             const checks = [
               () => github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` }),
               () => github.rest.repos.getReleaseByTag({ owner, repo, tag }),
@@ -170,9 +181,28 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Remove signing key
+      - name: Remove temporary signing key
         if: always()
         run: rm -f -- "$RUNNER_TEMP/conova-release.keystore"
+
+      - name: Enable emulator acceleration
+        if: inputs.rebuild
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Check isolated login WebView in the Android emulator
+        if: inputs.rebuild
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          working-directory: android
+          script: bash ./gradlew --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.conova.music.QishuiLoginTest
 
   windows:
     name: Windows x64 EXE installer
@@ -217,6 +247,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
+    if: ${{ !inputs.rebuild }}
     needs: [prepare, android, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10

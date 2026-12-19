@@ -45,7 +45,7 @@ export class Bilibili {
     if (!response.ok) throw new BiliError(response.status === 412 ? 'B 站暂时限制了访问，请稍后重试。' : `B 站服务暂不可用（${response.status}）。`)
     let payload
     try { payload = await response.json() } catch { throw new BiliError('B 站返回了无法识别的数据，请稍后重试。') }
-    if (payload.code !== 0 && !(nav && payload.code === -101)) {
+    if (payload.code !== 0 && payload.code !== '0' && !(nav && Number(payload.code) === -101)) {
       if (payload.code === -101) throw new BiliError('登录已过期，请重新连接 B 站。', 401)
       throw new BiliError(`B 站：${payload.message || payload.msg || '请求失败'}（${payload.code}）`)
     }
@@ -66,9 +66,14 @@ export class Bilibili {
   }
 
   async poll() {
+    if (this.confirmed) return this.completeLogin()
     if (!this.session.qrKey) throw new BiliError('请先获取二维码。', 400)
     const { data, response } = await this.request('/x/passport-login/web/qrcode/poll', { qrcode_key: this.session.qrKey, source: 'main-fe-header' }, { passport: true })
-    if (data.code !== 0) return { code: data.code, status: data.code === 86090 ? 'scanned' : data.code === 86038 ? 'expired' : 'waiting' }
+    const code = /^\d+$/.test(String(data?.code)) ? Number(data.code) : NaN
+    if (code === 86090) return { code, status: 'scanned' }
+    if (code === 86038) return { code, status: 'expired' }
+    if (code === 86101) return { code, status: 'waiting' }
+    if (code !== 0) throw new BiliError('B 站扫码未完成' + (Number.isInteger(code) ? '（' + code + '）' : '') + '。')
     const cookies = new Map()
     for (const cookie of response.headers.getSetCookie()) {
       const value = cookie.split(';')[0]
@@ -82,15 +87,17 @@ export class Bilibili {
       }
     }
     if (!cookies.get('SESSDATA')) throw new BiliError('B 站未返回有效登录凭据，请重新扫码。')
-    const previous = this.session.biliCookie
     this.session.biliCookie = [...cookies].map(([key, value]) => `${key}=${value}`).join('; ')
-    try {
-      const user = await this.user()
-      if (!user) throw new BiliError('登录尚未完成，请重新扫码。', 401)
-      this.session.user = user
-      delete this.session.qrKey
-      return { code: 0, status: 'success', user }
-    } catch (error) { this.session.biliCookie = previous; throw error }
+    this.confirmed = true
+    return this.completeLogin()
+  }
+
+  async completeLogin() {
+    const user = await this.user()
+    if (!user) throw new BiliError('登录尚未完成，请重新扫码。', 401)
+    this.session.user = user
+    delete this.session.qrKey
+    return { code: 0, status: 'success', user }
   }
 
   async sources() {

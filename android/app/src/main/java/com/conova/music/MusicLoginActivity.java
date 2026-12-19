@@ -78,6 +78,7 @@ public class MusicLoginActivity extends AppCompatActivity {
     static void clearBrowser(String provider, Runnable done) {
         String[] hosts;
         if ("qq".equals(provider)) hosts = new String[]{"y.qq.com", "xui.ptlogin2.qq.com", "graph.qq.com"};
+        else if ("qishui".equals(provider)) hosts = new String[]{"api.qishui.com"};
         else if ("netease".equals(provider)) hosts = new String[]{"music.163.com", "dl.reg.163.com"};
         else if ("bilibili".equals(provider)) hosts = new String[]{"www.bilibili.com", "passport.bilibili.com"};
         else { done.run(); return; }

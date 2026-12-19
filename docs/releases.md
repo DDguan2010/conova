@@ -1,6 +1,6 @@
 # 发布安装包
 
-工作流文件：`.github/workflows/release.yml`。它只通过手动触发运行，唯一输入项是版本号。
+工作流 `.github/workflows/release.yml` 通过手动触发运行。发布新版本只需输入版本号，保持 `rebuild` 未勾选。
 
 ## 一次性配置 Android 签名
 
@@ -58,6 +58,12 @@ APK 内置完整的 B 站访问、本机专辑存储和音频播放逻辑，无�
 构建失败时不会创建公开 Release，已完成的安装包可在该次运行的 Artifacts 中下载，保存 14 天。若上传阶段失败留下草稿或标签，重试前需要删除未完成的草稿及其标签，或改用新版本号。
 
 APK 使用上述正式密钥签名。Windows EXE 当前未配置代码签名证书。
+
+## 重新构建同版本的两个安装包
+
+在 **Build and release** 中选择包含修复的提交所在分支，输入已发布的版本号，勾选 `rebuild`。此模式仅生成 `conova-android` 和 `conova-windows` 两个构建产物，并在 Android 模拟器中检查登录窗口。原 Release 和标签保持不变。
+
+需要替换安装包时，先备份旧附件，核对两端版本和 APK 签名，用新 APK 和 EXE 生成 `SHA256SUMS.txt`，再将三个同名文件上传到原 Release。在发布说明中记录实际构建提交和修复内容，方便用户区分同版本的安装包。
 
 ## 重打包已有版本的 Android APK
 

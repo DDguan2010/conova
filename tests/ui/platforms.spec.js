@@ -20,7 +20,7 @@ async function serve(page, session) {
 
 test('Qishui alone can sign in and add a playlist without a Bilibili account', async ({ page }) => {
   const session = { accounts: {}, library: [] }
-  await page.route('**/api/auth/qr?provider=qishui', route => route.fulfill({ json: { scanner: '抖音', image: '/covers/1.jpg' } }))
+  await page.route('**/api/auth/qr?provider=qishui', route => route.fulfill({ json: { scanner: '汽水音乐', image: '/covers/1.jpg' } }))
   await page.route('**/api/auth/qr/status?provider=qishui', route => {
     session.accounts.qishui = profile
     return route.fulfill({ json: { status: 'success', user: profile } })
@@ -32,7 +32,7 @@ test('Qishui alone can sign in and add a playlist without a Bilibili account', a
   })
   await serve(page, session)
   await button(page, '汽水音乐').click()
-  await expect(page.locator('.qr-state')).toHaveText('抖音 扫码登录')
+  await expect(page.locator('.qr-state')).toHaveText('汽水音乐 扫码登录')
   await expect(button(page, '无限推荐')).toBeVisible()
   await button(page, '收藏的歌单').click()
   await expect(button(page, '收藏列表')).toBeVisible()
@@ -153,4 +153,32 @@ test('cancelling official login returns to the account list on a small phone', a
   expect(await page.locator('.view-account').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   await page.keyboard.press('Escape')
   await expect(cover(page)).toHaveAttribute('aria-label', /曲目1/)
+})
+
+test('QR login follows the current attempt through verification and stops on cancellation', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 720 })
+  const steps = [
+    { status: 'scanned' },
+    { status: 'verify' },
+    { status: 'confirming', message: '正在重新验证账号' },
+    { status: 'cancelled' }
+  ]
+  await page.route('**/api/auth/qr?provider=qishui', route => route.fulfill({ json: {
+    scanner: '汽水音乐', image: '/covers/1.jpg', attempt: 'current', retryAfter: 400
+  } }))
+  let calls = 0
+  await page.route('**/api/auth/qr/status?provider=qishui&attempt=current', route =>
+    route.fulfill({ json: { ...steps[calls++], retryAfter: 650 } }))
+  await page.addInitScript(() => { window.conova = { login: async () => ({ cancelled: true }) } })
+  await serve(page, { accounts: {}, library: [] })
+  await button(page, '汽水音乐').click()
+  const hint = page.locator('.qr-state')
+  for (const state of ['汽水音乐 扫码登录', '请在手机上确认', '请完成汽水音乐安全验证', '正在重新验证账号', '已取消登录']) {
+    await expect(hint).toHaveText(state)
+  }
+  await expect(button(page, '重新获取')).toBeVisible()
+  await page.waitForTimeout(800)
+  expect(calls).toBe(4)
+  await button(page, '返回').click()
+  await expect(page.locator('.view-welcome .account-option')).toHaveCount(4)
 })

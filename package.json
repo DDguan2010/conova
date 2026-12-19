@@ -1,6 +1,7 @@
 {
   "name": "conova",
   "private": true,
+  "workspaces": ["scripts/qishui-sdk"],
   "version": "0.3.0",
   "type": "module",
   "description": "Conova",

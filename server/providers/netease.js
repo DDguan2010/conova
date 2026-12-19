@@ -8,8 +8,9 @@ function trackFrom(t) {
 export class Netease extends MusicProvider {
   async api(path, params, options) {
     const data = await this.request('https://music.163.com/api/' + path, params, options)
-    if (data.code === 301 || data.code === -460) this.expired()
-    if (data.code !== 200) throw new BiliError('网易云音乐请求失败（' + data.code + '）。')
+    if (Number(data.code) === 301) this.expired()
+    if (Number(data.code) === -460) throw new BiliError('网易云音乐暂时限制了访问，请稍后重试。', 429)
+    if (Number(data.code) !== 200) throw new BiliError('网易云音乐请求失败（' + data.code + '）。')
     return data
   }
 
@@ -21,9 +22,18 @@ export class Netease extends MusicProvider {
   }
 
   async poll() {
+    if (this.confirmed) return this.completeLogin()
     const data = await this.request('https://music.163.com/api/login/qrcode/client/login', { type: 1, key: this.token }, { cookies: true })
-    if (data.code === 803) return { status: 'success', user: await this.user() }
-    return { status: data.code === 802 ? 'scanned' : data.code === 801 ? 'waiting' : 'expired' }
+    const code = Number(data.code)
+    if (code === 800) return { status: 'expired' }
+    if (code === 801) return { status: 'waiting' }
+    if (code === 802) return { status: 'scanned' }
+    if (code === 803) {
+      if (!/(?:^|;\s*)MUSIC_U=[^;]+/.test(this.account.cookie)) return { status: 'failed', message: '网易云音乐未返回登录凭据，请重新扫码。' }
+      return this.completeLogin()
+    }
+    if (code === -460 || code === 429) throw new BiliError('网易云音乐暂时限制了访问，正在重试。', 429)
+    throw new BiliError('网易云音乐扫码未完成' + (Number.isInteger(code) ? '（' + code + '）' : '') + '。')
   }
 
   async user() {
