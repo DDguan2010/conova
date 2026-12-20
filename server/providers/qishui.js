@@ -1,7 +1,11 @@
 import { MusicProvider, mergeCookies, playlist, song, stream, unique } from './common.js'
 import { BiliError } from '../bilibili.js'
+import { contentKey } from '../content-key.js'
 
 const origin = 'https://api.qishui.com'
+const lunaUserAgent = 'LunaPC/3.0.0(290101097)'
+const lunaUrl = /^https:\/\/(?:[a-z0-9-]+\.)+douyinvod\.com\//i
+const lunaMedia = value => typeof value === 'string' && lunaUrl.test(value) && !/[\x00-\x20\x7f\\]/.test(value)
 const passport = {
   aid: '386088', passport_jssdk_version: '2.4.13', passport_jssdk_type: 'normal', is_from_ttaccountsdk: '1',
   language: 'zh', account_sdk_source: 'web', is_new_login: '1', p_js_v: '2.4.13', p_js_t: 'pro',
@@ -42,6 +46,78 @@ function sessionCookies(data, payload) {
     if (typeof id === 'string') pairs.push('sessionid=' + id)
   }
   return pairs.filter(pair => /^(sessionid|sessionid_ss|sid_tt|sid_guard|uid_tt|uid_tt_ss)=[^\s;,\x00-\x1f\x7f]{1,4096}$/.test(pair))
+}
+
+// Playback duration belongs to the returned media. A full-length track can
+// still include a separate audition_info for a different video.
+function playback(data, id, expectedDuration) {
+  const track = data.track || data.track_wrapper?.track || data.seo_track?.track
+  const player = data.track_player || data.player_info || data.track_wrapper?.player_info
+  if (!player || (track?.id && String(track.id) !== id)) return null
+  let model = player.video_model
+  if (typeof model === 'string') {
+    try { model = JSON.parse(model) } catch { return null }
+  }
+  if (!model?.video_list) return null
+  const seconds = Number(model.video_duration)
+  const duration = Number.isFinite(seconds) && seconds > 0 ? seconds : 0
+  const total = Math.max(Number(track?.duration) / 1000 || 0, Number(expectedDuration) || 0)
+  const audition = track?.audition_info
+  const sameClip = model.video_id && (audition?.vid === model.video_id || track?.preview?.vid === model.video_id)
+  const preview = Boolean(enabled(player.is_preview) || enabled(model.is_preview) ||
+    (total && duration && duration < total - 3) ||
+    (sameClip && (!total || !duration || duration < total - 0.5)))
+  const start = (sameClip ? audition?.start_time_ms : undefined) ?? track?.preview?.start ?? track?.playable_range?.start
+  const offset = preview && Number(start) > 0 ? Number(start) / 1000 : 0
+  const files = Object.values(model.video_list).filter(file => file && !file.spade_a &&
+    ![file.encrypt, file.is_encrypted, file.video_meta?.encrypt, file.video_meta?.is_encrypted].some(value =>
+      value && value !== '0' && value !== 'false'))
+  files.sort((a, b) => (Number(b.video_meta?.bitrate) || 0) - (Number(a.video_meta?.bitrate) || 0))
+  if (!files.length) return null
+  return stream(files.flatMap(file => [file.main_url, file.backup_url]), duration, { preview, offset })
+}
+
+// /luna/track is the official playback grant. Only complete AAC grants from
+// its CDN are used; previews still go through public preview detection so the
+// UI keeps its preview badge and lyric offset.
+function lunaPlayback(data, id, expectedDuration) {
+  const track = data.track, player = data.track_player
+  if (!track || String(track.id) !== String(id) || !player) return null
+  let model = player.video_model
+  if (typeof model === 'string') {
+    try { model = JSON.parse(model) } catch { return null }
+  }
+  if (!model?.video_list) return null
+  const seconds = Number(model.video_duration)
+  if (!Number.isFinite(seconds) || seconds <= 0) return null
+  const total = Math.max(Number(track.duration) / 1000 || 0, Number(expectedDuration) || 0)
+  const preview = Boolean(enabled(player.is_preview) || enabled(model.is_preview) ||
+    (total && seconds < total - 2))
+  if (preview) return null
+  const files = []
+  for (const file of Object.values(model.video_list)) {
+    if (!file) continue
+    const meta = file.video_meta || {}
+    if (meta.codec_type !== 'aac' || !['aac', 'm4a'].includes(meta.vtype) ||
+        (meta.quality && !['medium', 'higher', 'highest'].includes(meta.quality))) continue
+    if (!lunaMedia(file.main_url)) continue
+    const info = file.encrypt_info
+    const marked = file.spade_a || [file.encrypt, file.is_encrypted, meta.encrypt, meta.is_encrypted].some(value =>
+      value && value !== '0' && value !== 'false')
+    let encryption = null
+    if (info && (info.spade_a || enabled(info.encrypt))) {
+      if (info.encryption_method !== 'cenc-aes-ctr' || !info.spade_a) continue
+      encryption = { scheme: 'cenc', key: contentKey(info.spade_a) }
+    } else if (marked) continue
+    files.push({ file, encryption, bitrate: Number(meta.bitrate) || 0 })
+  }
+  if (!files.length) return null
+  files.sort((a, b) => b.bitrate - a.bitrate)
+  const selected = files[0]
+  const backups = Array.isArray(selected.file.backup_url) ? selected.file.backup_url : [selected.file.backup_url]
+  return stream([selected.file.main_url, ...backups.filter(lunaMedia)], seconds, {
+    preview: false, offset: 0, ...(selected.encryption && { encryption: selected.encryption })
+  })
 }
 
 function coverUrl(cover) {
@@ -156,11 +232,12 @@ export class Qishui extends MusicProvider {
     return this.completeLogin()
   }
 
-  async pc(path, query, json) {
-    const data = await this.request(origin + '/luna/pc/' + path, { aid: passport.aid, ...query }, { json })
-    if (Number(data.status_code)) {
+  async pc(path, query, json, timeout) {
+    const data = await this.request(origin + '/luna/pc/' + path, { aid: passport.aid, ...query }, { json, timeout })
+    const code = Number(data.status_code || data.status_info?.status_code)
+    if (code) {
       if (/登录/.test(data.status_info?.status_msg || '')) this.expired()
-      throw new BiliError('汽水音乐暂未允许此请求（' + data.status_code + '）。')
+      throw new BiliError('汽水音乐暂未允许此请求（' + code + '）。')
     }
     return data
   }
@@ -170,6 +247,13 @@ export class Qishui extends MusicProvider {
     const user = data.my_info || data.user
     if (!user?.id) this.expired()
     return { mid: String(user.id), name: user.nickname || user.public_name || '汽水音乐' }
+  }
+
+  async membership() {
+    const data = await this.pc('commerce/v2/commerce_info', {}, { includes: ['membership'] }, 3000)
+    const info = data.membership || data.commerce?.membership
+    if (!enabled(info?.is_membership) || (Number(info.expire_time) > 0 && Number(info.expire_time) <= Date.now() / 1000)) return ''
+    return info.membership_type === 'svip' ? 'SVIP' : 'VIP'
   }
 
   async pages(path, params, extract) {
@@ -223,18 +307,18 @@ export class Qishui extends MusicProvider {
     return { ...this.batch((data.items || []).map(trackFrom), previous), feedExtra: data.feed_extra }
   }
 
-  async detail(id) {
+  async detail(id, timeout) {
     // Use the signed-in website's response. Never send a Qishui login to
     // the separate public share host or an audio CDN.
     const query = { track_id: id, device_platform: 'web' }
     let data
     try {
-      data = await this.request(origin + '/luna/h5/seo_track', query)
+      data = await this.request(origin + '/luna/h5/seo_track', query, { timeout })
     } catch (error) {
       if (error.status !== 502) throw error
-      data = await this.request('https://beta-luna.douyin.com/luna/h5/seo_track', query, { anonymous: true })
+      data = await this.request('https://beta-luna.douyin.com/luna/h5/seo_track', query, { anonymous: true, timeout })
     }
-    if (data.status_code) throw new BiliError('汽水音乐暂未提供这首歌。')
+    if (Number(data.status_code)) throw new BiliError('汽水音乐暂未提供这首歌。')
     return data
   }
 
@@ -243,15 +327,50 @@ export class Qishui extends MusicProvider {
     return data.lyric?.content || ''
   }
 
-  async audio(id) {
-    const data = await this.detail(id)
-    const track = data.seo_track?.track
-    let model
-    try { model = JSON.parse(data.track_player?.video_model || '{}') } catch { model = {} }
-    const files = Object.values(model.video_list || {}).filter(file => !file.encrypt && !file.is_encrypted && !file.spade_a && !file.video_meta?.encrypt)
-    const duration = Number(model.video_duration) || 0
-    const preview = Boolean(duration && track?.duration && duration * 1000 < track.duration - 3000)
-    const offset = preview ? Number(track.preview?.start ?? track.playable_range?.start ?? 0) / 1000 : 0
-    return stream(files.flatMap(file => [file.main_url, file.backup_url]), duration, { preview, offset })
+  async lunaTrack(id, timeout) {
+    const data = await this.request(origin + '/luna/track', {
+      aid: '386088', track_id: id, media_type: 'track', device_platform: 'web'
+    }, { timeout, headers: { 'User-Agent': lunaUserAgent, Accept: 'application/json' } })
+    const codes = [data.status_code, data.status_info?.status_code, data.status_info?.code, data.error_code, data.data?.error_code]
+      .map(Number).filter(Number.isFinite)
+    if (codes.includes(1000016)) this.expired()
+    if (codes.includes(2046)) throw new BiliError('汽水音乐要求完成安全验证，请稍后重试。', 403)
+    if (codes.includes(7)) throw new BiliError('汽水音乐请求过于频繁，请稍后重试。', 429)
+    if (codes.some(code => code !== 0)) throw new BiliError('汽水音乐暂未允许此播放请求。', 403)
+    if (!data.track || String(data.track.id) !== String(id))
+      throw new BiliError('汽水音乐返回的歌曲与请求不一致。', 403)
+    return data
+  }
+
+  async audio(id, expectedDuration = 0) {
+    const params = { track_id: id, media_type: 'track', queue_type: 'favorite_track_playlist' }
+    const sources = [
+      { luna: false, load: () => this.pc('track_v2', params, { ...params, scene_name: 'library' }, 2200) },
+      { luna: false, load: () => this.request(origin + '/luna/h5/track_v2', { ...params, device_platform: 'web' }, { timeout: 3500 }) },
+      { luna: true, load: () => this.lunaTrack(id, 4500) },
+      { luna: false, load: () => this.detail(id, 3000) }
+    ]
+    let best, failure, receivedTrack = false
+    for (const source of sources) {
+      try {
+        const data = await source.load()
+        if (!source.luna && Number(data.status_code || data.status_info?.status_code)) continue
+        if (data.track || data.track_wrapper?.track || data.seo_track?.track) receivedTrack = true
+        const audio = source.luna ? lunaPlayback(data, String(id), expectedDuration) : playback(data, String(id), expectedDuration)
+        if (!audio) continue
+        if (!audio.preview && audio.duration > 0) return audio
+        if (!best || audio.duration > best.duration) best = audio
+      } catch (error) {
+        // A stale login must not silently fall back to anonymous playback.
+        this.signal?.throwIfAborted()
+        if (error.status === 401 || error.status === 429) throw error
+        failure = error
+      }
+    }
+    if (best) return best
+    // An empty desktop response must not mask a track-level rejection on
+    // the website. Radio skips unavailable songs but stops for network errors.
+    if (!receivedTrack && failure) throw failure
+    throw new BiliError('汽水音乐未返回可播放的音源。', 403)
   }
 }

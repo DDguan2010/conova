@@ -113,6 +113,85 @@ test('timed lyrics center the playing line, seek on tap and follow the next song
   await expect(page.locator('main')).toHaveText('')
 })
 
+test('each connected radio refreshes once per launch and stays put during playback and sync', async ({ page }) => {
+  const batch = start => ({ ...radio, tracks: Array.from({ length: 12 }, (_, i) => song(start + i)), syncedAt: Date.now() })
+  const other = { ...batch(51), provider: 'netease', id: 'netease:radio:daily', title: '私人 FM' }
+  const session = { accounts: { bilibili: profile, qishui: profile, netease: profile }, library: [batch(11), bili, other] }
+  const refreshes = []
+  let syncs = 0
+  await page.route('**/api/library/radio/refresh', route => {
+    const id = route.request().postDataJSON().id
+    refreshes.push(id)
+    if (id === other.id) return route.fulfill({ status: 502, json: { error: 'offline' } })
+    session.library[0] = batch(refreshes.filter(key => key === radio.id).length === 1 ? 20 : 30)
+    return route.fulfill({ json: session.library[0] })
+  })
+  await page.route('**/api/library/sync', route => {
+    syncs++
+    return route.fulfill({ json: { library: session.library, results: [] } })
+  })
+  await serve(page, session)
+  await expect(cover(page)).toHaveAttribute('aria-label', /曲目20，/)
+  await page.keyboard.press('ArrowRight')
+  await expect(cover(page)).toHaveAttribute('aria-label', /曲目21，/)
+  await page.keyboard.press('ArrowDown')
+  await expect(cover(page)).toHaveAttribute('aria-label', /音乐视频/)
+  await page.keyboard.press('ArrowDown')
+  await expect(cover(page)).toHaveAttribute('aria-label', /曲目51，/)
+  await page.keyboard.press('ArrowDown')
+  await expect(cover(page)).toHaveAttribute('aria-label', /曲目21，/)
+  await cover(page).dispatchEvent('contextmenu')
+  await button(page, '设置').click()
+  await button(page, '刷新专辑').click()
+  await expect.poll(() => syncs).toBe(1)
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('focus'))
+  })
+  await expect(cover(page)).toHaveAttribute('aria-label', /曲目21，/)
+  expect([...refreshes].sort()).toEqual([other.id, radio.id])
+  await page.reload()
+  await expect(cover(page)).toHaveAttribute('aria-label', /曲目30，/)
+  expect([...refreshes].sort()).toEqual([other.id, other.id, radio.id, radio.id])
+  await expect(page.locator('main')).toHaveText('')
+})
+
+test('offline radio startup keeps the last selected song and skips disconnected accounts', async ({ page }) => {
+  const initial = { ...radio, tracks: Array.from({ length: 12 }, (_, i) => song(i + 1)), syncedAt: Date.now() }
+  const other = { ...initial, provider: 'qq', id: 'qq:radio:daily' }
+  const calls = []
+  await page.addInitScript(id => {
+    localStorage.setItem('conova.selection', JSON.stringify({ collectionId: id, trackId: 'qishui:4' }))
+  }, radio.id)
+  await page.route('**/api/library/radio/refresh', route => {
+    calls.push(route.request().postDataJSON().id)
+    return route.abort()
+  })
+  await serve(page, { accounts: { qishui: profile }, library: [initial, other] })
+  await expect(cover(page)).toHaveAttribute('aria-label', /曲目4，/)
+  await expect(page.locator('main')).toHaveText('')
+  expect(calls).toEqual([radio.id])
+})
+
+test('a delayed VIP verification updates the open account detail without adding text to playback', async ({ page }) => {
+  await serve(page, { accounts: { qishui: profile }, library: [row] })
+  const gate = Promise.withResolvers()
+  await page.route('**/api/account/status?provider=qishui', async route => {
+    await gate.promise
+    await route.fulfill({ json: { user: { ...profile, membership: 'VIP' } } })
+  })
+  await cover(page).dispatchEvent('contextmenu')
+  await button(page, '设置').click()
+  await button(page, '账号').click()
+  await page.locator('.account-option').nth(1).click()
+  await expect(page.locator('.account-name')).toHaveText('听众')
+  gate.resolve()
+  await expect(page.locator('.account-name')).toHaveText('听众 · VIP')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('main')).toHaveText('')
+})
+
 test('an ended radio row continues into the next batch instead of looping', async ({ page }) => {
   const initial = { ...radio, tracks: [song(1), song(2)], syncedAt: Date.now() }
   let loads = 0
@@ -120,6 +199,7 @@ test('an ended radio row continues into the next batch instead of looping', asyn
     loads++
     return route.fulfill({ json: { ...initial, tracks: Array.from({ length: 10 }, (_, i) => song(i + 1)) } })
   })
+  await page.route('**/api/library/radio/refresh', route => route.fulfill({ json: initial }))
   await serve(page, { accounts: { qishui: profile }, library: [initial] })
   await expect.poll(() => loads).toBe(1)
   await cover(page).click()
@@ -133,6 +213,7 @@ test('an ended radio row continues into the next batch instead of looping', asyn
 
 test('radio can skip an unavailable song and keep its textless player', async ({ page }) => {
   const initial = { ...radio, tracks: Array.from({ length: 10 }, (_, i) => song(i + 1)), syncedAt: Date.now() }
+  await page.route('**/api/library/radio/refresh', route => route.fulfill({ json: initial }))
   await serve(page, { accounts: { qishui: profile }, library: [initial] })
   await page.route('**/api/track/qishui%3A1', route => route.fulfill({ status: 403, json: { error: '无可用音源' } }))
   await cover(page).click()

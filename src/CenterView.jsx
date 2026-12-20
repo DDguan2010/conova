@@ -89,7 +89,7 @@ export function CenterView({ vm: v }) {
     </div>}
 
     {v.view === 'profile' && <div className="text-menu">
-      <span className="account-name">{v.accounts[v.platform]?.name || name}</span>
+      <span className="account-name">{[v.accounts[v.platform]?.name || name, v.accounts[v.platform]?.membership].filter(Boolean).join(' · ')}</span>
       <button className="text-option" onClick={() => v.openView('manage')}>管理专辑</button>
       <button className="text-option" disabled={!!v.busy} onClick={() => v.platform === 'qq' ? v.accountLogin() : v.generateQr()}>重新登录</button>
       <button className="text-option" onClick={v.logout} disabled={!!v.busy}>退出登录</button>

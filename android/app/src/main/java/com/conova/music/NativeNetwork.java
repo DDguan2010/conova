@@ -38,6 +38,10 @@ final class NativeNetwork {
     }
 
     static HttpURLConnection connect(String address, String kind, String cookie, String range, boolean head, String body, String contentType) throws IOException {
+        return connect(address, kind, cookie, range, head, body, contentType, "");
+    }
+
+    static HttpURLConnection connect(String address, String kind, String cookie, String range, boolean head, String body, String contentType, String userAgent) throws IOException {
         for (int redirect = 0; redirect <= 3; redirect++) {
             if (!allowed(address, kind)) throw new IOException("不支持的地址。");
             HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
@@ -45,7 +49,8 @@ final class NativeNetwork {
             connection.setConnectTimeout(18000);
             connection.setReadTimeout("audio".equals(kind) ? 45000 : 18000);
             connection.setRequestMethod(body != null ? "POST" : head ? "HEAD" : "GET");
-            connection.setRequestProperty("User-Agent", USER_AGENT);
+            String selectedAgent = userAgent != null && !userAgent.isEmpty() && userAgent.length() <= 256 && !userAgent.contains("\r") && !userAgent.contains("\n") ? userAgent : USER_AGENT;
+            connection.setRequestProperty("User-Agent", selectedAgent);
             String host = connection.getURL().getHost();
             if (host.endsWith(".qq.com") || host.endsWith(".gtimg.cn") || host.endsWith(".gtimg.com")) connection.setRequestProperty("Referer", "https://y.qq.com/");
             else if (host.equals("music.163.com") || host.endsWith(".126.net")) connection.setRequestProperty("Referer", "https://music.163.com/");

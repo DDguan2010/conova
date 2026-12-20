@@ -10,7 +10,8 @@ import { createService } from './service.js'
 import { platforms, providerOf } from './platforms.js'
 import { BiliError, isMediaUrl, isImageHost } from './bilibili.js'
 import { SessionStore } from './store.js'
-import { audioRange } from './media.js'
+import { audioRange, byteRange } from './media.js'
+import { decryptCenc } from './cenc.js'
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -18,6 +19,8 @@ export async function createApp({ dataDir = resolve(projectRoot, '.data'), fetch
   const store = await new SessionStore(dataDir).init()
   const app = express()
   const tickets = new Map()
+  const decrypted = new Map()
+  const decryptedLimit = 48 * 1024 * 1024
   const services = new WeakMap()
   const allowedOrigins = new Set(['http://127.0.0.1:5173', 'http://localhost:5173', 'https://localhost', 'capacitor://localhost', ...extraOrigins])
   app.disable('x-powered-by')
@@ -49,15 +52,21 @@ export async function createApp({ dataDir = resolve(projectRoot, '.data'), fetch
     }
     if (!services.has(session)) {
       const media = {
-        register({ url, backups, provider = 'bilibili' }) {
+        register({ url, backups, provider = 'bilibili', encryption }) {
+          if (encryption != null && (encryption.scheme !== 'cenc' || typeof encryption.key !== 'string' || !/^[0-9a-f]{32}$/i.test(encryption.key)))
+            throw new BiliError('音频授权数据无效。', 400)
           for (const [key, value] of tickets) if (value.expiresAt < Date.now()) tickets.delete(key)
           if (tickets.size >= 1000) tickets.delete(tickets.keys().next().value)
           const ticket = randomBytes(32).toString('hex')
-          tickets.set(ticket, { url, urls: [url, ...backups], provider, owner: id, expiresAt: Date.now() + 2 * 3600000 })
+          tickets.set(ticket, {
+            url, urls: [url, ...backups], provider, owner: id, expiresAt: Date.now() + 2 * 3600000,
+            ...(encryption && { encryption: { scheme: 'cenc', key: encryption.key.toLowerCase() } })
+          })
           return { url: '/api/audio/' + ticket }
         },
         clear(provider) {
           for (const [key, value] of tickets) if (value.owner === id && providerOf(value) === provider) tickets.delete(key)
+          for (const [key, entry] of decrypted) if (entry.provider === provider) decrypted.delete(key)
         }
       }
       services.set(session, createService({
@@ -76,7 +85,9 @@ export async function createApp({ dataDir = resolve(projectRoot, '.data'), fetch
   app.use('/api', async (req, res, next) => {
     if (!req.service) return next()
     if (req.path === '/session') await store.save()
-    const result = await req.service.request(req.url, { method: req.method, body: req.body })
+    const controller = new AbortController()
+    res.once('close', () => { if (!res.writableEnded) controller.abort() })
+    const result = await req.service.request(req.url, { method: req.method, body: req.body, signal: controller.signal })
     if (req.path === '/session' && req.get('X-Conova-Client') === 'native') result.token = req.sessionId
     res.json(result)
   })
@@ -91,9 +102,73 @@ export async function createApp({ dataDir = resolve(projectRoot, '.data'), fetch
     }
     return upstream
   }
+  function decryptedAudio(ticket) {
+    const cacheKey = ticket.encryption.key + '|' + [...new Set(ticket.urls)].sort().join('\n')
+    const existing = decrypted.get(cacheKey)
+    if (existing) return existing.promise
+    const entry = { provider: ticket.provider }
+    entry.promise = (async () => {
+      let failure
+      for (const url of new Set([ticket.url, ...ticket.urls])) {
+        try {
+          const response = await mediaFetch(url, {
+            headers: { Referer: platforms[ticket.provider].referer, 'User-Agent': 'Mozilla/5.0' },
+            method: 'GET', signal: AbortSignal.timeout(60000)
+          }, isMediaUrl)
+          if (!response.ok) { await response.body?.cancel(); throw new BiliError('音频连接中断，请重新点击播放。') }
+          const announced = Number(response.headers.get('content-length'))
+          if (Number.isFinite(announced) && announced > 64 * 1024 * 1024) {
+            await response.body?.cancel()
+            throw new BiliError('音频文件过大。', 413)
+          }
+          const encrypted = Buffer.from(await response.arrayBuffer())
+          if (encrypted.length > 64 * 1024 * 1024) throw new BiliError('音频文件过大。', 413)
+          const buffer = decryptCenc(encrypted, ticket.encryption.key)
+          ticket.url = url
+          entry.buffer = buffer
+          let total = 0
+          for (const value of decrypted.values()) total += value.buffer?.length || 0
+          if (total > decryptedLimit) {
+            for (const [key, value] of decrypted) {
+              if (key === cacheKey || !value.buffer) continue
+              decrypted.delete(key)
+              total -= value.buffer.length
+              if (total <= decryptedLimit) break
+            }
+          }
+          return buffer
+        } catch (error) { failure = error }
+      }
+      throw failure || new BiliError('音频连接中断，请重新点击播放。')
+    })()
+    entry.promise.catch(() => { if (decrypted.get(cacheKey) === entry) decrypted.delete(cacheKey) })
+    decrypted.set(cacheKey, entry)
+    return entry.promise
+  }
+  async function serveDecrypted(req, res, ticket) {
+    const buffer = await decryptedAudio(ticket)
+    const total = buffer.length
+    const range = byteRange(req.headers.range, total)
+    res.setHeader('Cache-Control', 'private, no-store')
+    res.setHeader('Accept-Ranges', 'bytes')
+    res.setHeader('Content-Type', 'audio/mp4')
+    if (!range || range.status === 416) {
+      res.status(416)
+      res.setHeader('Content-Range', `bytes */${total}`)
+      res.setHeader('Content-Length', '0')
+      return res.end()
+    }
+    const length = range.end - range.start + 1
+    res.status(range.status)
+    res.setHeader('Content-Length', String(length))
+    if (range.status === 206) res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${total}`)
+    if (req.method === 'HEAD') return res.end()
+    res.end(buffer.subarray(range.start, total === 0 ? 0 : range.end + 1))
+  }
   app.get('/api/audio/:ticket', async (req, res) => {
     const ticket = tickets.get(req.params.ticket)
     if (!ticket || ticket.expiresAt < Date.now() || !store.get(ticket.owner)) throw new BiliError('播放地址已过期，请重新播放。', 410)
+    if (ticket.encryption?.scheme === 'cenc') return serveDecrypted(req, res, ticket)
     const controller = new AbortController()
     res.on('close', () => controller.abort())
     // Media URLs already contain playback signatures. Do not forward account

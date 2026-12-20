@@ -42,7 +42,7 @@ public class ConovaNativePlugin extends Plugin {
             HttpURLConnection connection = null;
             try {
                 JSObject headers = call.getObject("headers", new JSObject());
-                connection = NativeNetwork.connect(call.getString("url"), "api", headers.optString("Cookie", ""), null, false, call.getString("body"), headers.optString("Content-Type", ""));
+                connection = NativeNetwork.connect(call.getString("url"), "api", headers.optString("Cookie", ""), null, false, call.getString("body"), headers.optString("Content-Type", ""), headers.optString("User-Agent", ""));
                 int status = connection.getResponseCode();
                 String data = NativeNetwork.read(status >= 400 ? connection.getErrorStream() : connection.getInputStream());
                 JSArray cookies = new JSArray();
@@ -105,7 +105,13 @@ public class ConovaNativePlugin extends Plugin {
             JSArray values = call.getArray("backups", new JSArray());
             List<String> backups = new ArrayList<>();
             for (int index = 0; index < values.length(); index++) if (values.opt(index) instanceof String) backups.add(values.getString(index));
-            String path = NativeMedia.register(call.getString("url"), "", backups, call.getString("provider", "bilibili"));
+            JSObject encryption = call.getObject("encryption");
+            String key = null;
+            if (encryption != null) {
+                if (!"cenc".equals(encryption.optString("scheme"))) throw new Exception("不支持的加密格式。");
+                key = encryption.optString("key");
+            }
+            String path = NativeMedia.register(call.getString("url"), "", backups, call.getString("provider", "bilibili"), key);
             call.resolve(new JSObject().put("url", path));
         }
         catch (Exception error) { call.reject("音频地址无效。"); }

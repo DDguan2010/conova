@@ -15,8 +15,9 @@ export function useAccounts({ view, openView, demo, setDemo, setLibrary, setSele
   const attempt = useRef(0), sourceVersion = useRef(0)
   const returnTo = useRef('welcome')
   const connected = Object.keys(accounts).join(',')
+  const viewingAccount = view === 'account' || view === 'profile'
   useEffect(() => {
-    if (view !== 'account' || !connected) return
+    if (!viewingAccount || !connected) return
     const controller = new AbortController()
     for (const id of connected.split(',')) {
       const update = patch => {
@@ -28,7 +29,7 @@ export function useAccounts({ view, openView, demo, setDemo, setLibrary, setSele
         .catch(error => update(error.status === 401 ? { expired: true } : { offline: true }))
     }
     return () => controller.abort()
-  }, [view, connected])
+  }, [viewingAccount, connected])
 
   const restore = useCallback((session, preferred) => {
     const linked = session.accounts || (session.user ? { bilibili: session.user } : {})

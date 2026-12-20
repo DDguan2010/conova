@@ -10,9 +10,25 @@ import './styles.css'
 
 const saved = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback } catch { return fallback } }
 
+// Only called from bootstrap. Resuming, syncing and restoring another account
+// must keep the current radio queue and its playback position.
+async function refreshRadios(session) {
+  const refreshed = new Set()
+  session.library = await Promise.all(session.library.map(async row => {
+    if (row.kind !== 'radio' || !session.accounts?.[providerOf(row)]) return row
+    try {
+      const next = await api('/library/radio/refresh', { method: 'POST', body: { id: row.id } })
+      if (next?.id !== row.id || !next.tracks?.length) return row
+      refreshed.add(row.id)
+      return next
+    } catch { return row }
+  }))
+  return refreshed
+}
+
 function App() {
   const [library, setLibrary] = useState([]), [demo, setDemo] = useState(false), [ready, setReady] = useState(false)
-  const [view, setView] = useState('welcome'), [selection, setSelection] = useState(() => saved('conova.selection', { collectionId: null, trackId: null }))
+  const [view, setView] = useState('loading'), [selection, setSelection] = useState(() => saved('conova.selection', { collectionId: null, trackId: null }))
   const [mode, setMode] = useState(() => saved('conova.mode', 'sequence'))
   const [busy, setBusy] = useState(''), [message, setMessage] = useState('')
   const radioRequests = useRef(new Map())
@@ -51,6 +67,12 @@ function App() {
     try {
       const session = await api('/session')
       if (!alive.current) return
+      const refreshed = await refreshRadios(session)
+      if (!alive.current) return
+      if (refreshed.size) setSelection(previous => {
+        const current = session.library.find(item => item.id === previous.collectionId) || session.library[0]
+        return refreshed.has(current?.id) ? { collectionId: current.id, trackId: current.tracks[0].id } : previous
+      })
       const linked = restore(session)
       setView(session.library.some(row => row.tracks.length) ? null : linked ? 'manage' : 'welcome')
     } catch (error) { if (alive.current) { setMessage(error.message); setView('welcome') } }

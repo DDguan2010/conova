@@ -30,10 +30,10 @@ export function createService({ session, save, fetcher, media, clearLogin, qrIma
   const authenticated = id => {
     if (!user(id)) throw new BiliError(id === 'bilibili' ? '请先连接 B 站。' : '请先登录' + platforms[id].name + '。', 401)
   }
-  function client(id, account = id === 'bilibili' ? session : session.music?.[id]) {
+  function client(id, { account = id === 'bilibili' ? session : session.music?.[id], signal, timeout } = {}) {
     if (id === 'bilibili') return new Bilibili(account, fetcher)
     if (!Object.hasOwn(providers, id)) throw new BiliError('无效的音乐平台。', 400)
-    return new providers[id](id, account, fetcher)
+    return new providers[id](id, account, fetcher, { signal, timeout })
   }
   function snapshot() {
     const accounts = {}
@@ -68,7 +68,7 @@ export function createService({ session, save, fetcher, media, clearLogin, qrIma
     if (id === 'bilibili' && !/(?:^|;\s*)SESSDATA=/.test(cookies)) throw new BiliError('B 站登录尚未完成。', 401)
     const account = id === 'bilibili' ? { biliCookie: cookies } : { cookie: cookies }
     const epoch = version(id)
-    const profile = await client(id, account).user()
+    const profile = await client(id, { account }).user()
     check(id, epoch)
     await connect(id, account, profile)
     return { ok: true, user: profile }
@@ -84,7 +84,7 @@ export function createService({ session, save, fetcher, media, clearLogin, qrIma
     if (id === 'qq') throw new BiliError('请在客户端使用 QQ 音乐登录。', 400)
     if (now() - qr.get(id)?.created < 3000) throw new BiliError('请稍等片刻再刷新二维码。', 429)
     discardQr(id)
-    const account = {}, api = client(id, account)
+    const account = {}, api = client(id, { account })
     const attempt = { api, account, created: now(), key: crypto.randomUUID(), delay: id === 'qishui' ? 3500 : 2500 }
     qr.set(id, attempt)
     try {
@@ -149,16 +149,17 @@ export function createService({ session, save, fetcher, media, clearLogin, qrIma
     return result
   }
 
-  async function sync(source, append = false) {
+  async function sync(source, action = 'sync') {
     const id = providerOf(source), epoch = version(id)
     authenticated(id)
     const key = source.id + ':' + epoch
     if (pending.has(key)) return pending.get(key)
     const task = (async () => {
-      const api = client(id)
+      const api = client(id, action === 'restart' ? { timeout: 3000 } : {})
       let info, tracks, feedExtra
       if (id === 'bilibili') ({ info, tracks } = await api.tracks(source.kind, source.remoteId))
       else if (source.kind === 'radio') {
+        const append = action === 'append'
         const batch = await api.radio(append ? source : null)
         tracks = append ? [...source.tracks.slice(-100), ...batch.tracks] : batch.tracks
         feedExtra = batch.feedExtra
@@ -166,6 +167,7 @@ export function createService({ session, save, fetcher, media, clearLogin, qrIma
       check(id, epoch)
       if (!tracks.length) throw new BiliError('这个专辑暂时没有可用歌曲。')
       const record = { ...source, title: info?.title || source.title, tracks, count: tracks.length, syncedAt: now(), ...(feedExtra && { feedExtra }) }
+      if (source.kind === 'radio' && !feedExtra) delete record.feedExtra
       const index = session.library.findIndex(item => item.id === source.id)
       if (index >= 0) session.library[index] = record
       else session.library.push(record)
@@ -189,20 +191,23 @@ export function createService({ session, save, fetcher, media, clearLogin, qrIma
       if (track) break
     }
     if (!bili && !track) throw new BiliError('歌曲已移出专辑。', 404)
-    const api = client(id)
+    const api = client(id, { signal })
     if (lyrics) {
       if (bili) throw new BiliError('暂无歌词。', 404)
       const content = await api.lyrics(track.remoteId)
       check(id, epoch)
       return { content }
     }
-    const result = await api.audio(bili ? key : track.remoteId)
+    const result = await api.audio(bili ? key : track.remoteId, track?.duration)
     signal?.throwIfAborted()
     check(id, epoch)
-    const { url } = await media.register({ url: result.url, backups: result.backups, ...(!bili && { provider: id }) })
+    const { url } = await media.register({
+      url: result.url, backups: result.backups, ...(!bili && { provider: id }),
+      ...(result.encryption && { encryption: result.encryption })
+    })
     signal?.throwIfAborted()
     check(id, epoch)
-    const duration = result.duration || track?.duration || 0
+    const duration = result.duration || (result.preview ? 0 : track?.duration) || 0
     await media.update?.({ title: track?.title || result.title || 'Conova', artist: track?.artist || '', duration, position: 0, playing: false })
     return { url, duration, preview: !!result.preview, offset: result.offset || 0 }
   }
@@ -234,7 +239,14 @@ export function createService({ session, save, fetcher, media, clearLogin, qrIma
     if (pathname === '/account/status' && method === 'GET') {
       authenticated(id)
       const epoch = version(id)
-      const profile = await client(id).user()
+      const api = client(id, { signal })
+      const profile = await api.user()
+      if (id === 'qishui' && profile) {
+        profile.membership = await api.membership().catch(error => {
+          if (error.status === 401) throw error
+          return ''
+        })
+      }
       check(id, epoch)
       if (!profile || String(profile.mid) !== String(user(id).mid)) throw changed()
       return { user: profile }
@@ -243,7 +255,7 @@ export function createService({ session, save, fetcher, media, clearLogin, qrIma
       authenticated(id)
       const epoch = version(id)
       // Bilibili.sources refreshes profile information. Isolate it from a parallel logout.
-      const api = id === 'bilibili' ? client(id, { biliCookie: session.biliCookie }) : client(id)
+      const api = id === 'bilibili' ? client(id, { account: { biliCookie: session.biliCookie } }) : client(id)
       const result = await api.sources()
       check(id, epoch)
       if (id === 'bilibili') session.user = api.session.user
@@ -256,11 +268,12 @@ export function createService({ session, save, fetcher, media, clearLogin, qrIma
       if (session.library.length >= 100 && !session.library.some(item => item.id === source.id)) throw new BiliError('最多可添加 100 个来源。', 400)
       return sync(source)
     }
-    if (pathname === '/library/more' && method === 'POST') {
+    if ((pathname === '/library/radio/refresh' || pathname === '/library/more') && method === 'POST') {
       const source = session.library.find(item => item.id === body?.id && item.kind === 'radio')
       if (!source) throw new BiliError('推荐已移出专辑。', 404)
+      if (pathname === '/library/radio/refresh') return sync(source, 'restart')
       if (body.tail && source.tracks.at(-1)?.id !== body.tail) return source
-      return sync(source, true)
+      return sync(source, 'append')
     }
     if (pathname === '/library/sync' && method === 'POST') {
       if (!Object.keys(platforms).some(user)) throw new BiliError('请先登录。', 401)

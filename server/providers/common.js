@@ -34,11 +34,13 @@ export function mergeCookies(previous, values) {
 }
 
 export class MusicProvider {
-  constructor(provider, account, fetcher) {
+  constructor(provider, account, fetcher, { signal, timeout = 18000 } = {}) {
     this.id = provider
     this.name = platforms[provider].name
     this.account = account
     this.fetcher = fetcher
+    this.signal = signal
+    this.timeout = timeout
   }
 
   async request(address, params = {}, options = {}) {
@@ -50,17 +52,30 @@ export class MusicProvider {
         throw new BiliError('汽水音乐登录回调地址无效。')
     } else url.search = new URLSearchParams(params)
     const headers = { Referer: platforms[this.id].referer, 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/132.0.0.0 Safari/537.36' }
+    if (options.headers) for (const [name, value] of Object.entries(options.headers)) {
+      if (typeof value === 'string' && !/[\r\n]/.test(value)) headers[name] = value
+    }
     if (options.passport) Object.assign(headers, options.passport)
     const cookie = options.anonymous ? '' : this.account.cookie
     if (cookie) headers.Cookie = cookie
-    const init = { headers, redirect: options.exchange ? 'manual' : 'error', signal: AbortSignal.timeout(18000) }
+    this.signal?.throwIfAborted()
+    const deadline = AbortSignal.timeout(options.timeout ?? this.timeout)
+    const signal = this.signal && AbortSignal.any ? AbortSignal.any([this.signal, deadline]) : deadline
+    const init = { headers, redirect: options.exchange ? 'manual' : 'error', signal }
     if (options.form || options.json) {
       init.method = 'POST'
       init.body = options.form ? new URLSearchParams(options.form).toString() : JSON.stringify(options.json)
       headers['Content-Type'] = options.form ? 'application/x-www-form-urlencoded' : 'application/json'
     }
+    // The Android bridge can finish a native request after the JS deadline.
+    // Discard that response even when the transport cannot be interrupted.
+    let onAbort
     try {
-      const response = await this.fetcher(url, init)
+      const abort = new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason)
+        signal.addEventListener('abort', onAbort, { once: true })
+      })
+      const response = await Promise.race([this.fetcher(url, init), abort])
       if (response.status === 401) this.expired()
       if (response.status === 429) throw new BiliError(this.name + ' 请求过于频繁，请稍后重试。', 429)
       if (!response.ok && !(options.exchange && [301, 302, 303, 307, 308].includes(response.status)))
@@ -68,12 +83,16 @@ export class MusicProvider {
       if (options.cookies) this.account.cookie = mergeCookies(this.account.cookie || '', response.headers.getSetCookie())
       if (options.exchange) { await response.body?.cancel(); return }
       if (options.passport) this.serverTime = Date.parse(response.headers.get?.('date'))
-      const data = await response.json()
+      const data = await Promise.race([response.json(), abort])
+      this.signal?.throwIfAborted()
       if (!data || typeof data !== 'object') throw new Error()
       return data
     } catch (error) {
+      this.signal?.throwIfAborted()
       if (error instanceof BiliError) throw error
       throw new BiliError('无法读取' + this.name + '，请稍后重试。')
+    } finally {
+      signal.removeEventListener('abort', onAbort)
     }
   }
 
